@@ -63,7 +63,7 @@ namespace tns {
 
         bool ConvertArg(JsRuntime &rt, const JsValue &arg, int index);
 
-        bool ConvertJavaScriptArray(JsRuntime &rt, const JsValue &jsArr, int index);
+        bool ConvertJavaScriptArray(JsRuntime &rt, const JsValue &source, size_t length, int index, std::string &failure);
 
         bool ConvertJavaScriptNumber(JsRuntime &rt, const JsValue &jsValue, int index, bool isNumberObject);
 

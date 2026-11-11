@@ -2692,7 +2692,7 @@ int MetadataNode::MatchDirectSignature(napi_env env, MethodCallbackData *data, s
         if (napi_typeof(env, argv[i], &type) != napi_ok || type == napi_object || type == napi_function) {
             return kDirectSignatureUnsupported;
         }
-        if (type == napi_null || type == napi_undefined) {
+        if (type == napi_null || type == napi_undefined || type == napi_bigint || type == napi_symbol) {
             hasUnknownArgument = true;
             continue;
         }

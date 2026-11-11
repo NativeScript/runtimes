@@ -6,12 +6,27 @@
 #include "NumericCasts.h"
 #include "MetadataNode.h"
 #include "NativeScriptException.h"
+#include <cmath>
 #include <cstdlib>
 
 using namespace std;
 using namespace tns;
 
 namespace {
+    int32_t ToInt32(double value) {
+        if (value >= INT32_MIN && value <= INT32_MAX) {
+            return static_cast<int32_t>(value);
+        }
+        if (!std::isfinite(value)) {
+            return 0;
+        }
+        double wrapped = std::fmod(std::trunc(value), 4294967296.0);
+        if (wrapped < 0) {
+            wrapped += 4294967296.0;
+        }
+        return static_cast<int32_t>(static_cast<uint32_t>(wrapped));
+    }
+
     // The napi tree reads the element type from napi_get_typedarray_info. There is
     // no engine:: equivalent -- typed arrays are not part of the engine contract --
     // so the element type is taken from the view's own constructor name, which is
@@ -134,13 +149,16 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
         if (js_util::is_array(rt, arg)) {
             success = typeSignature[0] == '[';
 
+            std::string failure;
             if (success) {
-                success = ConvertJavaScriptArray(rt, arg, index);
+                success = ConvertJavaScriptArray(rt, arg, arg.asObjectBorrowed(rt).getArray(rt).size(rt),
+                                                 index, failure);
             }
 
             if (!success) {
-                snprintf(buff, sizeof(buff), "Cannot convert array to %s at index %d",
-                         typeSignature.c_str(), index);
+                snprintf(buff, sizeof(buff), "Cannot convert array to %s at index %d%s%s",
+                         typeSignature.c_str(), index, failure.empty() ? "" : ": ",
+                         failure.c_str());
             }
         } else {
             auto objectManager = m_objectManager != nullptr
@@ -306,6 +324,9 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
     } else {
         SetConvertedObject(index, nullptr);
         success = false;
+        snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d",
+                 arg.isBigInt() ? "bigint" : arg.isSymbol() ? "symbol" : "value",
+                 typeSignature.c_str(), index);
     }
 
     if (!success) {
@@ -393,134 +414,143 @@ bool JsArgConverter::ConvertJavaScriptString(JsRuntime &rt, const JsValue &jsVal
     return true;
 }
 
-bool JsArgConverter::ConvertJavaScriptArray(JsRuntime &rt, const JsValue &jsArr, int index) {
-    bool success = true;
-
-    jarray arr = nullptr;
-
-    auto jsArray = jsArr.asObjectBorrowed(rt).getArray(rt);
-    const jsize arrLength = (jsize) jsArray.size(rt);
+bool JsArgConverter::ConvertJavaScriptArray(JsRuntime &rt, const JsValue &source, size_t length,
+                                            int index, std::string &failure) {
+    if (length > INT32_MAX) {
+        return false;
+    }
+    const jsize arrLength = static_cast<jsize>(length);
 
     const auto &arraySignature = (*m_tokens)[index];
 
-    std::string elementType = arraySignature.substr(1);
-
-    const char elementTypePrefix = elementType[0];
-
-    jclass elementClass;
-    std::string strippedClassName;
-
     JEnv jenv = GetJEnv();
-    switch (elementTypePrefix) {
-        case 'Z': {
-            arr = jenv.NewBooleanArray(arrLength);
-            std::vector<jboolean> bools(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                bools[i] = (jboolean) js_util::get_bool(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetBooleanArrayRegion((jbooleanArray) arr, 0, arrLength, bools.data());
-            break;
-        }
-        case 'B': {
-            arr = jenv.NewByteArray(arrLength);
-            std::vector<jbyte> bytes(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                bytes[i] = (jbyte) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetByteArrayRegion((jbyteArray) arr, 0, arrLength, bytes.data());
-            break;
-        }
-        case 'C': {
-            arr = jenv.NewCharArray(arrLength);
-            std::vector<jchar> chars(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                std::string str = js_util::get_string_value(rt,
-                                                            jsArray.getValueAtIndexBorrowed(rt, i));
-                chars[i] = str.empty() ? (jchar) 0 : (jchar) str[0];
-            }
-            jenv.SetCharArrayRegion((jcharArray) arr, 0, arrLength, chars.data());
-            break;
-        }
-        case 'S': {
-            arr = jenv.NewShortArray(arrLength);
-            std::vector<jshort> shorts(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                shorts[i] = (jshort) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetShortArrayRegion((jshortArray) arr, 0, arrLength, shorts.data());
-            break;
-        }
-        case 'I': {
-            arr = jenv.NewIntArray(arrLength);
-            std::vector<jint> ints(arrLength);
-            std::vector<double> numbers(arrLength);
-            size_t copied = 0;
-            bool bulk = jsArray.copyNumbers(rt, numbers.data(), (size_t) arrLength, &copied) &&
-                        copied == (size_t) arrLength;
-            for (jsize i = 0; bulk && i < arrLength; i++) {
-                bulk = numbers[i] >= INT32_MIN && numbers[i] <= INT32_MAX;
-                ints[i] = (jint) numbers[i];
-            }
-            for (jsize i = 0; !bulk && i < arrLength; i++) {
-                ints[i] = (jint) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetIntArrayRegion((jintArray) arr, 0, arrLength, ints.data());
-            break;
-        }
-        case 'J': {
-            arr = jenv.NewLongArray(arrLength);
-            std::vector<jlong> longs(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                longs[i] = (jlong) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetLongArrayRegion((jlongArray) arr, 0, arrLength, longs.data());
-            break;
-        }
-        case 'F': {
-            arr = jenv.NewFloatArray(arrLength);
-            std::vector<jfloat> floats(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                floats[i] = (jfloat) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetFloatArrayRegion((jfloatArray) arr, 0, arrLength, floats.data());
-            break;
-        }
-        case 'D': {
-            arr = jenv.NewDoubleArray(arrLength);
-            std::vector<jdouble> doubles(arrLength);
-            size_t copied = 0;
-            bool bulk = jsArray.copyNumbers(rt, doubles.data(), (size_t) arrLength, &copied) &&
-                        copied == (size_t) arrLength;
-            for (jsize i = 0; !bulk && i < arrLength; i++) {
-                doubles[i] = (jdouble) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, arrLength, doubles.data());
-            break;
-        }
-        case 'L':
-            strippedClassName = elementType.substr(1, elementType.length() - 2);
-            elementClass = jenv.FindClass(strippedClassName);
-            arr = jenv.NewObjectArray(arrLength, elementClass, nullptr);
-            for (jsize i = 0; i < arrLength; i++) {
-                JsValue element = jsArray.getValueAtIndex(rt, i);
-                JsArgToArrayConverter c(rt, element, false, (int) Type::Null,
-                                        m_objectManager != nullptr
-                                        ? m_objectManager
-                                        : Runtime::GetRuntime(rt)->GetObjectManager());
-                jobject o = c.GetConvertedArg();
-                jenv.SetObjectArrayElement((jobjectArray) arr, (int) i, o);
-            }
-            break;
-        default:
-            success = false;
-            break;
-    }
 
-    if (success) {
+    try {
+        auto sourceObject = source.asObjectBorrowed(rt);
+        const bool isArray = sourceObject.isArray(rt);
+        JsArray jsArray = isArray ? sourceObject.getArray(rt) : JsArray(rt, 0);
+
+        auto elementAt = [&](jsize i) {
+            return isArray ? jsArray.getValueAtIndexBorrowed(rt, i)
+                           : sourceObject.getPropertyBorrowed(rt, JsValue(static_cast<uint32_t>(i)));
+        };
+        auto int32At = [&](jsize i) {
+            return ToInt32(js_util::to_number(rt, elementAt(i)));
+        };
+
+        jarray arr = nullptr;
+
+        switch (arraySignature[1]) {
+            case 'Z': {
+                std::vector<jboolean> bools(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    bools[i] = (jboolean) js_util::to_boolean(rt, elementAt(i));
+                }
+                arr = jenv.NewBooleanArray(arrLength);
+                jenv.SetBooleanArrayRegion((jbooleanArray) arr, 0, arrLength, bools.data());
+                break;
+            }
+            case 'B': {
+                std::vector<jbyte> bytes(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    bytes[i] = (jbyte) int32At(i);
+                }
+                arr = jenv.NewByteArray(arrLength);
+                jenv.SetByteArrayRegion((jbyteArray) arr, 0, arrLength, bytes.data());
+                break;
+            }
+            case 'C': {
+                std::vector<jchar> chars(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    std::string str = js_util::to_string_strict(rt, elementAt(i));
+                    chars[i] = str.empty() ? (jchar) 0 : (jchar) str[0];
+                }
+                arr = jenv.NewCharArray(arrLength);
+                jenv.SetCharArrayRegion((jcharArray) arr, 0, arrLength, chars.data());
+                break;
+            }
+            case 'S': {
+                std::vector<jshort> shorts(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    shorts[i] = (jshort) int32At(i);
+                }
+                arr = jenv.NewShortArray(arrLength);
+                jenv.SetShortArrayRegion((jshortArray) arr, 0, arrLength, shorts.data());
+                break;
+            }
+            case 'I': {
+                std::vector<jint> ints(arrLength);
+                std::vector<double> numbers(arrLength);
+                size_t copied = 0;
+                bool bulk = isArray &&
+                            jsArray.copyNumbers(rt, numbers.data(), (size_t) arrLength, &copied) &&
+                            copied == (size_t) arrLength;
+                for (jsize i = 0; bulk && i < arrLength; i++) {
+                    bulk = numbers[i] >= INT32_MIN && numbers[i] <= INT32_MAX;
+                    ints[i] = (jint) numbers[i];
+                }
+                for (jsize i = 0; !bulk && i < arrLength; i++) {
+                    ints[i] = (jint) int32At(i);
+                }
+                arr = jenv.NewIntArray(arrLength);
+                jenv.SetIntArrayRegion((jintArray) arr, 0, arrLength, ints.data());
+                break;
+            }
+            case 'J': {
+                std::vector<jlong> longs(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    longs[i] = (jlong) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewLongArray(arrLength);
+                jenv.SetLongArrayRegion((jlongArray) arr, 0, arrLength, longs.data());
+                break;
+            }
+            case 'F': {
+                std::vector<jfloat> floats(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    floats[i] = (jfloat) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewFloatArray(arrLength);
+                jenv.SetFloatArrayRegion((jfloatArray) arr, 0, arrLength, floats.data());
+                break;
+            }
+            case 'D': {
+                std::vector<jdouble> doubles(arrLength);
+                size_t copied = 0;
+                bool bulk = isArray &&
+                            jsArray.copyNumbers(rt, doubles.data(), (size_t) arrLength, &copied) &&
+                            copied == (size_t) arrLength;
+                for (jsize i = 0; !bulk && i < arrLength; i++) {
+                    doubles[i] = (jdouble) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewDoubleArray(arrLength);
+                jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, arrLength, doubles.data());
+                break;
+            }
+            case 'L': {
+                jclass elementClass = jenv.FindClass(arraySignature.substr(2, arraySignature.length() - 3));
+                JniLocalRef objects(jenv.NewObjectArray(arrLength, elementClass, nullptr));
+                for (jsize i = 0; i < arrLength; i++) {
+                    JsValue element(rt, elementAt(i));
+                    JsArgToArrayConverter c(rt, element, false, (int) Type::Null,
+                                            m_objectManager != nullptr
+                                            ? m_objectManager
+                                            : Runtime::GetRuntime(rt)->GetObjectManager());
+                    jenv.SetObjectArrayElement((jobjectArray) objects, i, c.GetConvertedArg());
+                }
+                arr = (jarray) objects.Move();
+                break;
+            }
+            default:
+                return false;
+        }
+
         SetConvertedObject(index, arr);
+        return true;
+    } catch (const JsError &e) {
+        failure = e.what();
+        return false;
     }
-
-    return success;
 }
 
 

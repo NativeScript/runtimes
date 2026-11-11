@@ -68,6 +68,9 @@ struct Builtins {
   JsObject objectCtor;
   JsFunction errorCtor;
   JsFunction stringCoerce;
+  JsFunction toNumber;
+  JsFunction toBoolean;
+  JsFunction toStringStrict;
 
   static Builtins& of(JsRuntime& rt);
   static void dispose(JsRuntime& rt);
@@ -183,6 +186,10 @@ bool is_float(JsRuntime& rt, const JsValue& value);
 bool is_error(JsRuntime& rt, const JsValue& value);
 
 std::string coerce_to_string(JsRuntime& rt, const JsValue& value);
+
+double to_number(JsRuntime& rt, const JsValue& value);
+bool to_boolean(JsRuntime& rt, const JsValue& value);
+std::string to_string_strict(JsRuntime& rt, const JsValue& value);
 
 JsValue create_error(JsRuntime& rt, const std::string& message,
                      const char* code = nullptr);

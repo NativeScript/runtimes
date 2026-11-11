@@ -65,7 +65,7 @@ namespace tns {
 
         bool ConvertArg(napi_env env, napi_value arg, int index);
 
-        bool ConvertJavaScriptArray(napi_env env, napi_value jsArr, int index);
+        bool ConvertJavaScriptArray(napi_env env, napi_value source, size_t length, int index, std::string &failure);
 
         bool ConvertJavaScriptNumber(napi_env env, napi_value jsValue, int index, bool isNumberObject);
 

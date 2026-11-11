@@ -11,6 +11,59 @@
 using namespace std;
 using namespace tns;
 
+namespace {
+    std::string TakePendingException(napi_env env) {
+        bool pending = false;
+        napi_is_exception_pending(env, &pending);
+        if (!pending) {
+            return std::string();
+        }
+        napi_value exception;
+        napi_get_and_clear_last_exception(env, &exception);
+        napi_value text;
+        if (napi_coerce_to_string(env, exception, &text) != napi_ok) {
+            napi_get_and_clear_last_exception(env, &exception);
+            return std::string("unknown error");
+        }
+        return ArgConverter::ConvertToString(env, text);
+    }
+
+    bool CoerceToNumber(napi_env env, napi_value value, napi_value *number) {
+        napi_valuetype type;
+        if (napi_typeof(env, value, &type) != napi_ok) {
+            return false;
+        }
+        if (type == napi_number) {
+            *number = value;
+            return true;
+        }
+        return napi_coerce_to_number(env, value, number) == napi_ok;
+    }
+
+    const char *TypeName(napi_valuetype type) {
+        switch (type) {
+            case napi_undefined:
+                return "undefined";
+            case napi_null:
+                return "null";
+            case napi_boolean:
+                return "boolean";
+            case napi_number:
+                return "number";
+            case napi_string:
+                return "string";
+            case napi_symbol:
+                return "symbol";
+            case napi_function:
+                return "function";
+            case napi_bigint:
+                return "bigint";
+            default:
+                return "object";
+        }
+    }
+}
+
 JsArgConverter::JsArgConverter(napi_env env, napi_value caller, napi_value *args, size_t argc,
                                const std::string &methodSignature, MetadataEntry *entry, JNIEnv *jniEnv,
                                ObjectManager *objectManager)
@@ -149,13 +202,19 @@ bool JsArgConverter::ConvertArg(napi_env env, napi_value arg, int index) {
             if (isArray) {
                 success = typeSignature[0] == '[';
 
+                std::string failure;
                 if (success) {
-                    success = ConvertJavaScriptArray(env, arg, index);
+                    uint32_t length;
+                    NAPI_GUARD(napi_get_array_length(env, arg, &length)) {
+                        return false;
+                    }
+                    success = ConvertJavaScriptArray(env, arg, length, index, failure);
                 }
 
                 if (!success) {
-                    sprintf(buff, "Cannot convert array to %s at index %d", typeSignature.c_str(),
-                            index);
+                    snprintf(buff, sizeof(buff), "Cannot convert array to %s at index %d%s%s",
+                             typeSignature.c_str(), index, failure.empty() ? "" : ": ",
+                             failure.c_str());
                 }
             } else {
 
@@ -376,6 +435,8 @@ bool JsArgConverter::ConvertArg(napi_env env, napi_value arg, int index) {
         } else {
             SetConvertedObject(index, nullptr);
             success = false;
+            snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d", TypeName(argType),
+                     typeSignature.c_str(), index);
         }
     }
 
@@ -535,173 +596,188 @@ bool JsArgConverter::ConvertJavaScriptString(napi_env env, napi_value jsValue, i
     return true;
 }
 
-bool JsArgConverter::ConvertJavaScriptArray(napi_env env, napi_value jsArr, int index) {
-    napi_status status;
-    bool success = true;
-
-    jarray arr = nullptr;
-
-    uint32_t jsLen;
-    NAPI_GUARD(napi_get_array_length(env, jsArr, &jsLen)) {
+bool JsArgConverter::ConvertJavaScriptArray(napi_env env, napi_value source, size_t length,
+                                            int index, std::string &failure) {
+    if (length > INT32_MAX) {
         return false;
     }
-
-    const jsize arrLength = jsLen;
+    const jsize arrLength = static_cast<jsize>(length);
 
     const auto &arraySignature = (*m_tokens)[index];
 
-    std::string elementType = arraySignature.substr(1);
+    auto fail = [&]() {
+        failure = TakePendingException(env);
+        return false;
+    };
+    auto numberAt = [&](jsize i, napi_value &number) {
+        napi_value element;
+        return napi_get_element(env, source, i, &element) == napi_ok &&
+               CoerceToNumber(env, element, &number);
+    };
+    auto int32At = [&](jsize i, int32_t &value) {
+        napi_value number;
+        return numberAt(i, number) && napi_get_value_int32(env, number, &value) == napi_ok;
+    };
+    auto doubleAt = [&](jsize i, double &value) {
+        napi_value number;
+        return numberAt(i, number) && napi_get_value_double(env, number, &value) == napi_ok;
+    };
 
-    const char elementTypePrefix = elementType[0];
-
-    jclass elementClass;
-    std::string strippedClassName;
+    jarray arr = nullptr;
 
     JEnv jenv = GetJEnv();
-    switch (elementTypePrefix) {
+    switch (arraySignature[1]) {
         case 'Z': {
-            arr = jenv.NewBooleanArray(arrLength);
             std::vector<jboolean> bools(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
+            for (jsize i = 0; i < arrLength; i++) {
                 napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
-
+                napi_value truthy;
                 bool boolValue;
-                NAPI_GUARD(napi_get_value_bool(env, element, &boolValue)) {}
+                if (napi_get_element(env, source, i, &element) != napi_ok ||
+                    napi_coerce_to_bool(env, element, &truthy) != napi_ok ||
+                    napi_get_value_bool(env, truthy, &boolValue) != napi_ok) {
+                    return fail();
+                }
                 bools[i] = (jboolean) boolValue;
             }
+            arr = jenv.NewBooleanArray(arrLength);
             jenv.SetBooleanArrayRegion((jbooleanArray) arr, 0, arrLength, bools.data());
             break;
         }
         case 'B': {
-            arr = jenv.NewByteArray(arrLength);
             std::vector<jbyte> bytes(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+            for (jsize i = 0; i < arrLength; i++) {
                 int32_t intValue;
-                NAPI_GUARD(napi_get_value_int32(env, element, &intValue)) {}
+                if (!int32At(i, intValue)) {
+                    return fail();
+                }
                 bytes[i] = (jbyte) intValue;
             }
+            arr = jenv.NewByteArray(arrLength);
             jenv.SetByteArrayRegion((jbyteArray) arr, 0, arrLength, bytes.data());
             break;
         }
         case 'C': {
-            arr = jenv.NewCharArray(arrLength);
             std::vector<jchar> chars(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
+            for (jsize i = 0; i < arrLength; i++) {
                 napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+                napi_value text;
                 size_t str_len;
-                NAPI_GUARD(napi_get_value_string_utf8(env, element, nullptr, 0, &str_len)) {}
+                if (napi_get_element(env, source, i, &element) != napi_ok ||
+                    napi_coerce_to_string(env, element, &text) != napi_ok ||
+                    napi_get_value_string_utf8(env, text, nullptr, 0, &str_len) != napi_ok) {
+                    return fail();
+                }
                 std::string str(str_len, '\0');
-                NAPI_GUARD(napi_get_value_string_utf8(env, element, &str[0], str_len + 1, &str_len)) {}
+                if (napi_get_value_string_utf8(env, text, &str[0], str_len + 1, &str_len) !=
+                    napi_ok) {
+                    return fail();
+                }
                 chars[i] = (jchar) str[0];
             }
+            arr = jenv.NewCharArray(arrLength);
             jenv.SetCharArrayRegion((jcharArray) arr, 0, arrLength, chars.data());
             break;
         }
         case 'S': {
-            arr = jenv.NewShortArray(arrLength);
             std::vector<jshort> shorts(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+            for (jsize i = 0; i < arrLength; i++) {
                 int32_t intValue;
-                NAPI_GUARD(napi_get_value_int32(env, element, &intValue)) {}
+                if (!int32At(i, intValue)) {
+                    return fail();
+                }
                 shorts[i] = (jshort) intValue;
             }
+            arr = jenv.NewShortArray(arrLength);
             jenv.SetShortArrayRegion((jshortArray) arr, 0, arrLength, shorts.data());
             break;
         }
         case 'I': {
-            arr = jenv.NewIntArray(arrLength);
             std::vector<jint> ints(arrLength);
             std::vector<double> numbers(arrLength);
             uint32_t copied = 0;
-            bool bulk = js_get_array_doubles(env, jsArr, numbers.data(), arrLength, &copied) == napi_ok &&
+            bool bulk = js_get_array_doubles(env, source, numbers.data(), arrLength, &copied) == napi_ok &&
                         copied == arrLength;
-            for (uint32_t i = 0; bulk && i < arrLength; i++) {
+            for (jsize i = 0; bulk && i < arrLength; i++) {
                 bulk = numbers[i] >= INT32_MIN && numbers[i] <= INT32_MAX;
                 ints[i] = (jint) numbers[i];
             }
-            for (uint32_t i = 0; !bulk && i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+            for (jsize i = 0; !bulk && i < arrLength; i++) {
                 int32_t intValue;
-                NAPI_GUARD(napi_get_value_int32(env, element, &intValue)) {}
+                if (!int32At(i, intValue)) {
+                    return fail();
+                }
                 ints[i] = (jint) intValue;
             }
+            arr = jenv.NewIntArray(arrLength);
             jenv.SetIntArrayRegion((jintArray) arr, 0, arrLength, ints.data());
             break;
         }
         case 'J': {
-            arr = jenv.NewLongArray(arrLength);
             std::vector<jlong> longs(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+            for (jsize i = 0; i < arrLength; i++) {
+                napi_value number;
                 int64_t intValue;
-                NAPI_GUARD(napi_get_value_int64(env, element, &intValue)) {}
+                if (!numberAt(i, number) ||
+                    napi_get_value_int64(env, number, &intValue) != napi_ok) {
+                    return fail();
+                }
                 longs[i] = (jlong) intValue;
             }
+            arr = jenv.NewLongArray(arrLength);
             jenv.SetLongArrayRegion((jlongArray) arr, 0, arrLength, longs.data());
             break;
         }
         case 'F': {
-            arr = jenv.NewFloatArray(arrLength);
             std::vector<jfloat> floats(arrLength);
-            for (uint32_t i = 0; i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+            for (jsize i = 0; i < arrLength; i++) {
                 double doubleValue;
-                NAPI_GUARD(napi_get_value_double(env, element, &doubleValue)) {}
+                if (!doubleAt(i, doubleValue)) {
+                    return fail();
+                }
                 floats[i] = (jfloat) doubleValue;
             }
+            arr = jenv.NewFloatArray(arrLength);
             jenv.SetFloatArrayRegion((jfloatArray) arr, 0, arrLength, floats.data());
             break;
         }
         case 'D': {
-            arr = jenv.NewDoubleArray(arrLength);
             std::vector<jdouble> doubles(arrLength);
             uint32_t copied = 0;
-            bool bulk = js_get_array_doubles(env, jsArr, doubles.data(), arrLength, &copied) == napi_ok &&
+            bool bulk = js_get_array_doubles(env, source, doubles.data(), arrLength, &copied) == napi_ok &&
                         copied == arrLength;
-            for (uint32_t i = 0; !bulk && i < arrLength; i++) {
-                napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
-                double doubleValue;
-                NAPI_GUARD(napi_get_value_double(env, element, &doubleValue)) {}
-                doubles[i] = (jdouble) doubleValue;
+            for (jsize i = 0; !bulk && i < arrLength; i++) {
+                if (!doubleAt(i, doubles[i])) {
+                    return fail();
+                }
             }
+            arr = jenv.NewDoubleArray(arrLength);
             jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, arrLength, doubles.data());
             break;
         }
-        case 'L':
-            strippedClassName = elementType.substr(1, elementType.length() - 2);
-            elementClass = jenv.FindClass(strippedClassName);
-            arr = jenv.NewObjectArray(arrLength, elementClass, nullptr);
-            for (uint32_t i = 0; i < arrLength; i++) {
+        case 'L': {
+            jclass elementClass = jenv.FindClass(arraySignature.substr(2, arraySignature.length() - 3));
+            JniLocalRef objects(jenv.NewObjectArray(arrLength, elementClass, nullptr));
+            for (jsize i = 0; i < arrLength; i++) {
                 napi_value element;
-                NAPI_GUARD(napi_get_element(env, jsArr, i, &element)) {}
+                if (napi_get_element(env, source, i, &element) != napi_ok) {
+                    return fail();
+                }
                 JsArgToArrayConverter c(env, element, false, (int) Type::Null,
                                         m_objectManager != nullptr
                                         ? m_objectManager
                                         : Runtime::GetRuntime(env)->GetObjectManager());
-                jobject o = c.GetConvertedArg();
-                jenv.SetObjectArrayElement((jobjectArray) arr, (int) i, o);
+                jenv.SetObjectArrayElement((jobjectArray) objects, i, c.GetConvertedArg());
             }
+            arr = (jarray) objects.Move();
             break;
+        }
         default:
-            success = false;
-            break;
+            return false;
     }
 
-    if (success) {
-        SetConvertedObject(index, arr);
-    }
-
-    return success;
+    SetConvertedObject(index, arr);
+    return true;
 }
 
 

@@ -2265,7 +2265,7 @@ int MetadataNode::MatchDirectSignature(MethodCallbackData *data, const JsValue *
     for (size_t i = 0; i < argc; i++) {
         const JsValue &arg = args[i];
         if (arg.isObject()) return kDirectSignatureUnsupported;
-        if (arg.isNull() || arg.isUndefined()) {
+        if (arg.isNull() || arg.isUndefined() || arg.isBigInt() || arg.isSymbol()) {
             hasUnknownArgument = true;
             continue;
         }
