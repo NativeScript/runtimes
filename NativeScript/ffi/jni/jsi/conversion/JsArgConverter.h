@@ -48,17 +48,8 @@ namespace tns {
             std::string msg;
         };
 
-        static JniLocalRef GetByteBuffer(JsRuntime &rt, const JsValue &object, bool isArrayBuffer, bool isTypedArray, bool isDataView);
+        static JniLocalRef GetOrLinkJavaObject(JsRuntime &rt, const JsValue &object, ObjectManager* objectManager);
 
-
-
-        static jmethodID BYTE_ORDER_METHOD_ID;
-        static jmethodID BYTE_ORDER_ENUM_ID;
-        static jmethodID AS_SHORT_BUFFER;
-        static jmethodID AS_INT_BUFFER;
-        static jmethodID AS_LONG_BUFFER;
-        static jmethodID AS_FLOAT_BUFFER;
-        static jmethodID AS_DOUBLE_BUFFER;
     private:
 
         bool ConvertArg(JsRuntime &rt, const JsValue &arg, int index);

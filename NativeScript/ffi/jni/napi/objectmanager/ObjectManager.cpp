@@ -827,7 +827,7 @@ napi_value ObjectManager::GetJsObjectByJavaObject(int javaObjectID) {
     }
 
     MetadataNode *node = GetInstanceNode(instance);
-    if (node != nullptr && !node->isArray()) return instance;
+    if (node == nullptr || !node->isArray()) return instance;
     return GetOrCreateProxy(javaObjectID, instance);
 }
 
@@ -963,6 +963,13 @@ void ObjectManager::Link(napi_value object, uint32_t javaObjectID, jclass clazz,
     } else {
         m_idToObject.emplace(javaObjectID, objectHandle);
     }
+}
+
+void ObjectManager::LinkBuffer(napi_value object, jobject buffer, jclass clazz) {
+    int id = GetOrCreateObjectId(buffer);
+    MarkObject(m_env, object);
+    Link(object, id, clazz);
+    MarkInstanceWeak(id);
 }
 
 bool ObjectManager::CloneLink(napi_value src, napi_value dest) {

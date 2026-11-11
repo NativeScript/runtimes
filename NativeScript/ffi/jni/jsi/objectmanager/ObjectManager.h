@@ -69,6 +69,8 @@ namespace tns {
         void Link(const JsValue &object, uint32_t javaObjectID, jclass clazz,
                   MetadataNode *node = nullptr, bool strongRef = true);
 
+        void LinkBuffer(const JsValue &object, jobject buffer, jclass clazz);
+
         static constexpr int64_t kWrapperExternalCost = 1024;
 
         // Returns the class metadata stored on the per-instance JSInstanceInfo

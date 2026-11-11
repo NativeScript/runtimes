@@ -27,6 +27,51 @@ namespace {
         return static_cast<int32_t>(static_cast<uint32_t>(wrapped));
     }
 
+    struct NioBuffers {
+        jmethodID order;
+        jobject nativeOrder;
+        jmethodID asView[6];
+        jclass viewClass[6];
+    };
+
+    const NioBuffers &GetNioBuffers() {
+        static const NioBuffers nio = [] {
+            JEnv env;
+            NioBuffers n{};
+            jclass byteBuffer = env.FindClass("java/nio/ByteBuffer");
+            jclass byteOrder = env.FindClass("java/nio/ByteOrder");
+
+            n.order = env.GetMethodID(byteBuffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
+            auto nativeOrderId = env.GetStaticMethodID(byteOrder, "nativeOrder", "()Ljava/nio/ByteOrder;");
+            JniLocalRef nativeOrder(env.CallStaticObjectMethodA(byteOrder, nativeOrderId, nullptr));
+            n.nativeOrder = env.NewGlobalRef(nativeOrder);
+
+            struct View {
+                BufferCastType type;
+                const char *method;
+                const char *className;
+            };
+            const View views[] = {
+                    {BufferCastType::Byte,   nullptr,          "java/nio/ByteBuffer"},
+                    {BufferCastType::Short,  "asShortBuffer",  "java/nio/ShortBuffer"},
+                    {BufferCastType::Int,    "asIntBuffer",    "java/nio/IntBuffer"},
+                    {BufferCastType::Long,   "asLongBuffer",   "java/nio/LongBuffer"},
+                    {BufferCastType::Float,  "asFloatBuffer",  "java/nio/FloatBuffer"},
+                    {BufferCastType::Double, "asDoubleBuffer", "java/nio/DoubleBuffer"},
+            };
+            for (const auto &view : views) {
+                auto i = static_cast<int>(view.type);
+                n.viewClass[i] = env.FindClass(view.className);
+                if (view.method != nullptr) {
+                    n.asView[i] = env.GetMethodID(byteBuffer, view.method,
+                                                  string("()L") + view.className + ";");
+                }
+            }
+            return n;
+        }();
+        return nio;
+    }
+
     // The napi tree reads the element type from napi_get_typedarray_info. There is
     // no engine:: equivalent -- typed arrays are not part of the engine contract --
     // so the element type is taken from the view's own constructor name, which is
@@ -44,6 +89,34 @@ namespace {
         if (n == "Float64Array") return tns::BufferCastType::Double;
         if (n == "BigInt64Array" || n == "BigUint64Array") return tns::BufferCastType::Long;
         return tns::BufferCastType::Byte;
+    }
+
+    bool ReadBuffer(JsRuntime &rt, const JsValue &object, uint8_t **data, size_t *length,
+                    BufferCastType *castType) {
+        auto borrowed = object.asObjectBorrowed(rt);
+        if (borrowed.isArrayBuffer(rt)) {
+            auto arrayBuffer = borrowed.getArrayBuffer(rt);
+            *data = arrayBuffer.data(rt);
+            *length = arrayBuffer.size(rt);
+            return true;
+        }
+
+        const bool isTypedArray = js_util::is_typedarray(rt, object);
+        if (!isTypedArray && !js_util::is_dataview(rt, object)) {
+            return false;
+        }
+        auto bufferValue = borrowed.getProperty(rt, "buffer");
+        if (!bufferValue.isObject()) {
+            return false;
+        }
+        auto arrayBuffer = bufferValue.asObject(rt).getArrayBuffer(rt);
+        *data = arrayBuffer.data(rt) +
+                (size_t) js_util::get_number(borrowed.getPropertyBorrowed(rt, "byteOffset"));
+        *length = (size_t) js_util::get_number(borrowed.getPropertyBorrowed(rt, "byteLength"));
+        if (isTypedArray) {
+            *castType = GetBufferCastType(rt, object);
+        }
+        return true;
     }
 }
 
@@ -239,25 +312,7 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
                     break;
 
                 case CastType::None: {
-                    obj = objectManager->GetJavaObjectByJsObject(arg);
-
-                    if (obj.IsNull()) {
-                        bool isArrayBuffer = arg.asObjectBorrowed(rt).isArrayBuffer(rt);
-                        bool isTypedArray = false;
-                        bool isDataView = false;
-
-                        if (!isArrayBuffer) {
-                            isTypedArray = js_util::is_typedarray(rt, arg);
-                            if (!isTypedArray) {
-                                isDataView = js_util::is_dataview(rt, arg);
-                            }
-                        }
-
-                        if (isArrayBuffer || isDataView || isTypedArray) {
-                            obj = JsArgConverter::GetByteBuffer(rt, arg, isArrayBuffer,
-                                                                isTypedArray, isDataView);
-                        }
-                    }
+                    obj = JsArgConverter::GetOrLinkJavaObject(rt, arg, objectManager);
 
                     if (!isHostObject) {
                         if (MetadataNode::GetNullNode(rt, arg) != nullptr) {
@@ -637,149 +692,37 @@ JsArgConverter::~JsArgConverter() {
     }
 }
 
-JniLocalRef JsArgConverter::GetByteBuffer(JsRuntime &rt, const JsValue &object, bool isArrayBuffer,
-                                          bool isTypedArray, bool isDataView) {
-    JEnv jEnv;
+JniLocalRef JsArgConverter::GetOrLinkJavaObject(JsRuntime &rt, const JsValue &object,
+                                                ObjectManager *objectManager) {
+    JniLocalRef javaObject = objectManager->GetJavaObjectByJsObject(object);
+    if (!javaObject.IsNull()) {
+        return javaObject;
+    }
 
-    BufferCastType bufferCastType = tns::BufferCastType::Byte;
-    size_t offset = 0;
-    size_t length = 0;
     uint8_t *data = nullptr;
-
-    if (isTypedArray || isDataView) {
-        // The napi tree reads the view's data pointer (which already points at
-        // the view's start) and then adds byteOffset again. Going through the
-        // backing ArrayBuffer instead makes `data + offset` the view start
-        // exactly once; the two agree wherever byteOffset is 0.
-        auto view = object.asObjectBorrowed(rt);
-        auto bufferValue = view.getProperty(rt, "buffer");
-        if (!bufferValue.isObject()) {
-            return JniLocalRef();
-        }
-        auto arrayBuffer = bufferValue.asObject(rt).getArrayBuffer(rt);
-        data = arrayBuffer.data(rt);
-        offset = (size_t) js_util::get_number(view.getPropertyBorrowed(rt, "byteOffset"));
-
-        if (isTypedArray) {
-            length = arrayBuffer.size(rt);
-            bufferCastType = GetBufferCastType(rt, object);
-        } else {
-            length = (size_t) js_util::get_number(view.getPropertyBorrowed(rt, "byteLength"));
-        }
-    } else if (isArrayBuffer) {
-        auto arrayBuffer = object.asObjectBorrowed(rt).getArrayBuffer(rt);
-        data = arrayBuffer.data(rt);
-        length = arrayBuffer.size(rt);
+    size_t length = 0;
+    auto castType = BufferCastType::Byte;
+    if (!ReadBuffer(rt, object, &data, &length, &castType)) {
+        return javaObject;
     }
 
-    jobject directBuffer;
-
-    if (isDataView || isTypedArray) {
-        directBuffer = jEnv.NewDirectByteBuffer(data + offset, length);
-    } else {
-        directBuffer = jEnv.NewDirectByteBuffer(data, length);
+    if (length > INT32_MAX) {
+        throw NativeScriptException("Cannot pass a buffer larger than 2 GiB to Java");
     }
 
+    const auto &nio = GetNioBuffers();
+    auto type = static_cast<int>(castType);
 
-    auto directBufferClazz = jEnv.GetObjectClass(directBuffer);
-
-    auto byteOrderId = BYTE_ORDER_METHOD_ID;
-
-    if (!BYTE_ORDER_METHOD_ID) {
-        byteOrderId = jEnv.GetMethodID(directBufferClazz, "order",
-                                       "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
-        BYTE_ORDER_METHOD_ID = byteOrderId;
+    JEnv jEnv;
+    JniLocalRef bytes(jEnv.NewDirectByteBuffer(data, static_cast<jlong>(length)));
+    JniLocalRef ordered(jEnv.CallObjectMethod(bytes, nio.order, nio.nativeOrder));
+    JniLocalRef view;
+    if (nio.asView[type] != nullptr) {
+        view = JniLocalRef(jEnv.CallObjectMethodA(ordered, nio.asView[type], nullptr));
     }
+    JniLocalRef &buffer = view.IsNull() ? ordered : view;
 
-    auto byteOrderClazz = jEnv.FindClass("java/nio/ByteOrder");
+    objectManager->LinkBuffer(object, buffer, nio.viewClass[type]);
 
-    auto byteOrderEnumId = BYTE_ORDER_ENUM_ID;
-
-    if (!byteOrderEnumId) {
-        byteOrderEnumId = jEnv.GetStaticMethodID(byteOrderClazz,
-                                                 "nativeOrder",
-                                                 "()Ljava/nio/ByteOrder;");
-        BYTE_ORDER_ENUM_ID = byteOrderEnumId;
-    }
-
-    auto nativeByteOrder = jEnv.CallStaticObjectMethodA(byteOrderClazz,
-                                                        byteOrderEnumId,
-                                                        nullptr);
-
-    directBuffer = jEnv.CallObjectMethod(directBuffer, byteOrderId,
-                                         nativeByteOrder);
-
-    jobject buffer;
-
-    if (bufferCastType == BufferCastType::Short) {
-        auto id = AS_SHORT_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asShortBuffer",
-                                  "()Ljava/nio/ShortBuffer;");
-            AS_SHORT_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Int) {
-        auto id = AS_INT_BUFFER;
-
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asIntBuffer",
-                                  "()Ljava/nio/IntBuffer;");
-            AS_INT_BUFFER = id;
-        }
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Long) {
-        auto id = AS_LONG_BUFFER;
-
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asLongBuffer",
-                                  "()Ljava/nio/LongBuffer;");
-            AS_LONG_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Float) {
-
-        auto id = AS_FLOAT_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asFloatBuffer",
-                                  "()Ljava/nio/FloatBuffer;");
-            AS_FLOAT_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Double) {
-
-        auto id = AS_DOUBLE_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asDoubleBuffer",
-                                  "()Ljava/nio/DoubleBuffer;");
-            AS_DOUBLE_BUFFER = id;
-        }
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else {
-        buffer = directBuffer;
-    }
-
-    buffer = jEnv.NewGlobalRef(buffer);
-
-    ObjectManager *objectManager = Runtime::GetRuntime(rt)->GetObjectManager();
-
-    int id = objectManager->GetOrCreateObjectId(buffer);
-    auto clazz = jEnv.GetObjectClass(buffer);
-
-    ObjectManager::MarkObject(rt, object);
-
-    objectManager->Link(object, id, clazz);
-
-    return objectManager->GetJavaObjectByJsObject(object);
+    return std::move(buffer);
 }
-
-jmethodID JsArgConverter::BYTE_ORDER_METHOD_ID = nullptr;
-jmethodID JsArgConverter::BYTE_ORDER_ENUM_ID = nullptr;
-jmethodID JsArgConverter::AS_SHORT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_LONG_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_FLOAT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_INT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_DOUBLE_BUFFER = nullptr;

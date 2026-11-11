@@ -646,7 +646,7 @@ JsValue ObjectManager::GetJsObjectByJavaObject(int javaObjectID) {
     }
 
     MetadataNode *node = GetInstanceNode(instance);
-    if (node != nullptr && !node->isArray()) return instance;
+    if (node == nullptr || !node->isArray()) return instance;
     return GetOrCreateProxy(javaObjectID, instance);
 }
 
@@ -778,6 +778,13 @@ void ObjectManager::Link(const JsValue &object, uint32_t javaObjectID, jclass cl
         handle.weak = engine::WeakObject(*m_rt, object);
     }
     m_idToObject[javaObjectID] = std::move(handle);
+}
+
+void ObjectManager::LinkBuffer(const JsValue &object, jobject buffer, jclass clazz) {
+    int id = GetOrCreateObjectId(buffer);
+    MarkObject(*m_rt, object);
+    Link(object, id, clazz);
+    MarkInstanceWeak(id);
 }
 
 ObjectManager::JSInstanceInfo::~JSInstanceInfo() {
