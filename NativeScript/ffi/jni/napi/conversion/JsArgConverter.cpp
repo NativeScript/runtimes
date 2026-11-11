@@ -125,6 +125,39 @@ namespace {
         return false;
     }
 
+    size_t SameLayoutElementSize(napi_typedarray_type type, char javaElementType) {
+        switch (javaElementType) {
+            case 'B':
+                return type == napi_int8_array || type == napi_uint8_array ||
+                       type == napi_uint8_clamped_array ? 1 : 0;
+            case 'S':
+            case 'C':
+                return type == napi_int16_array || type == napi_uint16_array ? 2 : 0;
+            case 'I':
+                return type == napi_int32_array || type == napi_uint32_array ? 4 : 0;
+            case 'J':
+                return type == napi_bigint64_array || type == napi_biguint64_array ? 8 : 0;
+            case 'F':
+                return type == napi_float32_array ? 4 : 0;
+            case 'D':
+                return type == napi_float64_array ? 8 : 0;
+            default:
+                return 0;
+        }
+    }
+
+    std::string ConstructorName(napi_env env, napi_value object) {
+        napi_value constructor;
+        napi_value name;
+        if (napi_get_named_property(env, object, "constructor", &constructor) != napi_ok ||
+            !napi_util::is_of_type(env, constructor, napi_function) ||
+            napi_get_named_property(env, constructor, "name", &name) != napi_ok ||
+            !napi_util::is_of_type(env, name, napi_string)) {
+            return "object";
+        }
+        return ArgConverter::ConvertToString(env, name);
+    }
+
     const char *TypeName(napi_valuetype type) {
         switch (type) {
             case napi_undefined:
@@ -421,6 +454,17 @@ bool JsArgConverter::ConvertArg(napi_env env, napi_value arg, int index) {
                         break;
 
                     case CastType::None:
+                        if (typeSignature[0] == '[' && IsArrayBufferLike(env, arg)) {
+                            std::string failure;
+                            success = ConvertArrayBufferToJavaArray(env, arg, index, failure);
+                            if (!success) {
+                                snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d%s%s",
+                                         ConstructorName(env, arg).c_str(), typeSignature.c_str(),
+                                         index, failure.empty() ? "" : ": ", failure.c_str());
+                            }
+                            break;
+                        }
+
                         obj = JsArgConverter::GetOrLinkJavaObject(env, arg, objectManager);
 
 #ifdef USE_HOST_OBJECT
@@ -841,6 +885,97 @@ bool JsArgConverter::ConvertJavaScriptArray(napi_env env, napi_value source, siz
 }
 
 
+bool JsArgConverter::ConvertArrayBufferToJavaArray(napi_env env, napi_value source, int index,
+                                                   std::string &failure) {
+    const char elementType = (*m_tokens)[index][1];
+
+    void *data = nullptr;
+    size_t byteLength = 0;
+    size_t elementSize = 1;
+
+    bool isTypedArray = false;
+    napi_is_typedarray(env, source, &isTypedArray);
+    if (isTypedArray) {
+        napi_typedarray_type type;
+        size_t count;
+        if (napi_get_typedarray_info(env, source, &type, &count, &data, nullptr, nullptr) != napi_ok) {
+            return false;
+        }
+        elementSize = SameLayoutElementSize(type, elementType);
+        if (elementSize == 0) {
+            if (type == napi_bigint64_array || type == napi_biguint64_array) {
+                return false;
+            }
+            return ConvertJavaScriptArray(env, source, count, index, failure);
+        }
+        byteLength = count * elementSize;
+    } else {
+        auto castType = BufferCastType::Byte;
+        if (elementType != 'B' || !ReadBuffer(env, source, &data, &byteLength, &castType)) {
+            return false;
+        }
+    }
+
+    const size_t count = byteLength / elementSize;
+    if (count > INT32_MAX) {
+        return false;
+    }
+    const auto length = static_cast<jsize>(count);
+    const auto *bytes = static_cast<const uint8_t *>(data);
+
+    JEnv jenv = GetJEnv();
+    jarray arr;
+    switch (elementType) {
+        case 'B':
+            arr = jenv.NewByteArray(length);
+            if (length > 0) {
+                jenv.SetByteArrayRegion((jbyteArray) arr, 0, length, reinterpret_cast<const jbyte *>(bytes));
+            }
+            break;
+        case 'S':
+            arr = jenv.NewShortArray(length);
+            if (length > 0) {
+                jenv.SetShortArrayRegion((jshortArray) arr, 0, length, reinterpret_cast<const jshort *>(bytes));
+            }
+            break;
+        case 'C':
+            arr = jenv.NewCharArray(length);
+            if (length > 0) {
+                jenv.SetCharArrayRegion((jcharArray) arr, 0, length, reinterpret_cast<const jchar *>(bytes));
+            }
+            break;
+        case 'I':
+            arr = jenv.NewIntArray(length);
+            if (length > 0) {
+                jenv.SetIntArrayRegion((jintArray) arr, 0, length, reinterpret_cast<const jint *>(bytes));
+            }
+            break;
+        case 'J':
+            arr = jenv.NewLongArray(length);
+            if (length > 0) {
+                jenv.SetLongArrayRegion((jlongArray) arr, 0, length, reinterpret_cast<const jlong *>(bytes));
+            }
+            break;
+        case 'F':
+            arr = jenv.NewFloatArray(length);
+            if (length > 0) {
+                jenv.SetFloatArrayRegion((jfloatArray) arr, 0, length, reinterpret_cast<const jfloat *>(bytes));
+            }
+            break;
+        case 'D':
+            arr = jenv.NewDoubleArray(length);
+            if (length > 0) {
+                jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, length, reinterpret_cast<const jdouble *>(bytes));
+            }
+            break;
+        default:
+            return false;
+    }
+
+    SetConvertedObject(index, arr);
+    return true;
+}
+
 template<typename T>
 bool JsArgConverter::ConvertFromCastFunctionObject(T value, int index) {
     bool success = false;
@@ -957,4 +1092,11 @@ JniLocalRef JsArgConverter::GetOrLinkJavaObject(napi_env env, napi_value object,
     objectManager->LinkBuffer(object, buffer, nio.viewClass[type]);
 
     return std::move(buffer);
+}
+
+bool JsArgConverter::IsArrayBufferLike(napi_env env, napi_value object) {
+    bool matches = false;
+    return (napi_is_arraybuffer(env, object, &matches) == napi_ok && matches) ||
+           (napi_is_typedarray(env, object, &matches) == napi_ok && matches) ||
+           (napi_is_dataview(env, object, &matches) == napi_ok && matches);
 }

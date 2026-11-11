@@ -14,6 +14,7 @@
 #include "File.h"
 #include "Runtime.h"
 #include "ArgConverter.h"
+#include "JsArgConverter.h"
 #include "FieldCallbackData.h"
 #include "MetadataBuilder.h"
 #include "ArgsWrapper.h"
@@ -2915,6 +2916,10 @@ napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
                             if (napi_get_named_property(env, argv[i], PROP_KEY_NULL_NODE_NAME, &nullNode) == napi_ok &&
                                 !napi_util::is_null_or_undefined(env, nullNode)) {
                                 return kMetadataMismatch;
+                            }
+                            if (parameterType[0] == '[' && JsArgConverter::IsArrayBufferLike(env, argv[i])) {
+                                hasUnknownArgument = true;
+                                continue;
                             }
                             auto actualObject = initialCallbackData->objectManager->GetJavaObjectByJsObject(argv[i]);
                             if (actualObject.IsNull()) {

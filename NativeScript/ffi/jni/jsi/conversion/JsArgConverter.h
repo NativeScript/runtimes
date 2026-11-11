@@ -48,6 +48,8 @@ namespace tns {
             std::string msg;
         };
 
+        static bool IsArrayBufferLike(JsRuntime &rt, const JsValue &object);
+
         static JniLocalRef GetOrLinkJavaObject(JsRuntime &rt, const JsValue &object, ObjectManager* objectManager);
 
     private:
@@ -55,6 +57,8 @@ namespace tns {
         bool ConvertArg(JsRuntime &rt, const JsValue &arg, int index);
 
         bool ConvertJavaScriptArray(JsRuntime &rt, const JsValue &source, size_t length, int index, std::string &failure);
+
+        bool ConvertArrayBufferToJavaArray(JsRuntime &rt, const JsValue &source, int index, std::string &failure);
 
         bool ConvertJavaScriptNumber(JsRuntime &rt, const JsValue &jsValue, int index, bool isNumberObject);
 

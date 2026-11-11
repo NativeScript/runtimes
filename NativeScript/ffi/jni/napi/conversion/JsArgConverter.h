@@ -50,6 +50,8 @@ namespace tns {
 
         static BufferCastType GetCastType(napi_typedarray_type type);
 
+        static bool IsArrayBufferLike(napi_env env, napi_value object);
+
         static JniLocalRef GetOrLinkJavaObject(napi_env env, napi_value object, ObjectManager* objectManager);
 
     private:
@@ -57,6 +59,8 @@ namespace tns {
         bool ConvertArg(napi_env env, napi_value arg, int index);
 
         bool ConvertJavaScriptArray(napi_env env, napi_value source, size_t length, int index, std::string &failure);
+
+        bool ConvertArrayBufferToJavaArray(napi_env env, napi_value source, int index, std::string &failure);
 
         bool ConvertJavaScriptNumber(napi_env env, napi_value jsValue, int index, bool isNumberObject);
 

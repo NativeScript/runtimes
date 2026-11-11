@@ -76,12 +76,16 @@ namespace {
     // no engine:: equivalent -- typed arrays are not part of the engine contract --
     // so the element type is taken from the view's own constructor name, which is
     // the same information by another route and needs no per-engine support.
-    tns::BufferCastType GetBufferCastType(JsRuntime &rt, const JsValue &view) {
-        auto ctor = view.asObjectBorrowed(rt).getProperty(rt, "constructor");
-        if (!ctor.isObject()) return tns::BufferCastType::Byte;
+    std::string ConstructorName(JsRuntime &rt, const JsValue &object) {
+        auto ctor = object.asObjectBorrowed(rt).getProperty(rt, "constructor");
+        if (!ctor.isObject()) return "object";
         auto name = ctor.asObjectBorrowed(rt).getProperty(rt, "name");
-        if (!name.isString()) return tns::BufferCastType::Byte;
-        std::string n = name.asString(rt).utf8(rt);
+        if (!name.isString()) return "object";
+        return name.asString(rt).utf8(rt);
+    }
+
+    tns::BufferCastType GetBufferCastType(JsRuntime &rt, const JsValue &view) {
+        std::string n = ConstructorName(rt, view);
 
         if (n == "Int16Array" || n == "Uint16Array") return tns::BufferCastType::Short;
         if (n == "Int32Array" || n == "Uint32Array") return tns::BufferCastType::Int;
@@ -89,6 +93,27 @@ namespace {
         if (n == "Float64Array") return tns::BufferCastType::Double;
         if (n == "BigInt64Array" || n == "BigUint64Array") return tns::BufferCastType::Long;
         return tns::BufferCastType::Byte;
+    }
+
+    size_t SameLayoutElementSize(const std::string &typeName, char javaElementType) {
+        switch (javaElementType) {
+            case 'B':
+                return typeName == "Int8Array" || typeName == "Uint8Array" ||
+                       typeName == "Uint8ClampedArray" ? 1 : 0;
+            case 'S':
+            case 'C':
+                return typeName == "Int16Array" || typeName == "Uint16Array" ? 2 : 0;
+            case 'I':
+                return typeName == "Int32Array" || typeName == "Uint32Array" ? 4 : 0;
+            case 'J':
+                return typeName == "BigInt64Array" || typeName == "BigUint64Array" ? 8 : 0;
+            case 'F':
+                return typeName == "Float32Array" ? 4 : 0;
+            case 'D':
+                return typeName == "Float64Array" ? 8 : 0;
+            default:
+                return 0;
+        }
     }
 
     bool ReadBuffer(JsRuntime &rt, const JsValue &object, uint8_t **data, size_t *length,
@@ -312,6 +337,17 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
                     break;
 
                 case CastType::None: {
+                    if (typeSignature[0] == '[' && IsArrayBufferLike(rt, arg)) {
+                        std::string failure;
+                        success = ConvertArrayBufferToJavaArray(rt, arg, index, failure);
+                        if (!success) {
+                            snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d%s%s",
+                                     ConstructorName(rt, arg).c_str(), typeSignature.c_str(), index,
+                                     failure.empty() ? "" : ": ", failure.c_str());
+                        }
+                        break;
+                    }
+
                     obj = JsArgConverter::GetOrLinkJavaObject(rt, arg, objectManager);
 
                     if (!isHostObject) {
@@ -609,6 +645,92 @@ bool JsArgConverter::ConvertJavaScriptArray(JsRuntime &rt, const JsValue &source
 }
 
 
+bool JsArgConverter::ConvertArrayBufferToJavaArray(JsRuntime &rt, const JsValue &source, int index,
+                                                   std::string &failure) {
+    const char elementType = (*m_tokens)[index][1];
+
+    uint8_t *data = nullptr;
+    size_t byteLength = 0;
+    size_t elementSize = 1;
+    auto castType = BufferCastType::Byte;
+
+    if (js_util::is_typedarray(rt, source)) {
+        const std::string typeName = ConstructorName(rt, source);
+        elementSize = SameLayoutElementSize(typeName, elementType);
+        if (elementSize == 0) {
+            if (typeName == "BigInt64Array" || typeName == "BigUint64Array") {
+                return false;
+            }
+            const double count = js_util::get_number(source.asObjectBorrowed(rt).getPropertyBorrowed(rt, "length"));
+            return ConvertJavaScriptArray(rt, source, (size_t) count, index, failure);
+        }
+        if (!ReadBuffer(rt, source, &data, &byteLength, &castType)) {
+            return false;
+        }
+    } else if (elementType != 'B' || !ReadBuffer(rt, source, &data, &byteLength, &castType)) {
+        return false;
+    }
+
+    const size_t count = byteLength / elementSize;
+    if (count > INT32_MAX) {
+        return false;
+    }
+    const auto length = static_cast<jsize>(count);
+    const auto *bytes = static_cast<const uint8_t *>(data);
+
+    JEnv jenv = GetJEnv();
+    jarray arr;
+    switch (elementType) {
+        case 'B':
+            arr = jenv.NewByteArray(length);
+            if (length > 0) {
+                jenv.SetByteArrayRegion((jbyteArray) arr, 0, length, reinterpret_cast<const jbyte *>(bytes));
+            }
+            break;
+        case 'S':
+            arr = jenv.NewShortArray(length);
+            if (length > 0) {
+                jenv.SetShortArrayRegion((jshortArray) arr, 0, length, reinterpret_cast<const jshort *>(bytes));
+            }
+            break;
+        case 'C':
+            arr = jenv.NewCharArray(length);
+            if (length > 0) {
+                jenv.SetCharArrayRegion((jcharArray) arr, 0, length, reinterpret_cast<const jchar *>(bytes));
+            }
+            break;
+        case 'I':
+            arr = jenv.NewIntArray(length);
+            if (length > 0) {
+                jenv.SetIntArrayRegion((jintArray) arr, 0, length, reinterpret_cast<const jint *>(bytes));
+            }
+            break;
+        case 'J':
+            arr = jenv.NewLongArray(length);
+            if (length > 0) {
+                jenv.SetLongArrayRegion((jlongArray) arr, 0, length, reinterpret_cast<const jlong *>(bytes));
+            }
+            break;
+        case 'F':
+            arr = jenv.NewFloatArray(length);
+            if (length > 0) {
+                jenv.SetFloatArrayRegion((jfloatArray) arr, 0, length, reinterpret_cast<const jfloat *>(bytes));
+            }
+            break;
+        case 'D':
+            arr = jenv.NewDoubleArray(length);
+            if (length > 0) {
+                jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, length, reinterpret_cast<const jdouble *>(bytes));
+            }
+            break;
+        default:
+            return false;
+    }
+
+    SetConvertedObject(index, arr);
+    return true;
+}
+
 template<typename T>
 bool JsArgConverter::ConvertFromCastFunctionObject(T value, int index) {
     bool success = false;
@@ -725,4 +847,9 @@ JniLocalRef JsArgConverter::GetOrLinkJavaObject(JsRuntime &rt, const JsValue &ob
     objectManager->LinkBuffer(object, buffer, nio.viewClass[type]);
 
     return std::move(buffer);
+}
+
+bool JsArgConverter::IsArrayBufferLike(JsRuntime &rt, const JsValue &object) {
+    return object.asObjectBorrowed(rt).isArrayBuffer(rt) || js_util::is_typedarray(rt, object) ||
+           js_util::is_dataview(rt, object);
 }
