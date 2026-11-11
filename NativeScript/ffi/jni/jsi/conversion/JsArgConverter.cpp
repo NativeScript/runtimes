@@ -95,6 +95,11 @@ namespace {
         return tns::BufferCastType::Byte;
     }
 
+    bool ReleaseCollectedBuffer(JsRuntime &rt, const JsValue &object, ObjectManager *objectManager,
+                                int id) {
+        return id != -1 && JsArgConverter::IsArrayBufferLike(rt, object) && objectManager->ReleaseIfCollected(id);
+    }
+
     size_t SameLayoutElementSize(const std::string &typeName, char javaElementType) {
         switch (javaElementType) {
             case 'B':
@@ -816,8 +821,21 @@ JsArgConverter::~JsArgConverter() {
 
 JniLocalRef JsArgConverter::GetOrLinkJavaObject(JsRuntime &rt, const JsValue &object,
                                                 ObjectManager *objectManager) {
-    JniLocalRef javaObject = objectManager->GetJavaObjectByJsObject(object);
+    int id = -1;
+    JniLocalRef javaObject;
+    bool released = false;
+    try {
+        javaObject = objectManager->GetJavaObjectByJsObject(object, &id);
+    } catch (NativeScriptException &) {
+        released = ReleaseCollectedBuffer(rt, object, objectManager, id);
+        if (!released) {
+            throw;
+        }
+    }
     if (!javaObject.IsNull()) {
+        return javaObject;
+    }
+    if (id != -1 && !released && !ReleaseCollectedBuffer(rt, object, objectManager, id)) {
         return javaObject;
     }
 

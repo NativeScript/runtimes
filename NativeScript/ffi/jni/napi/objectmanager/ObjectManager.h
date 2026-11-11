@@ -71,6 +71,8 @@ namespace tns {
 
         void LinkBuffer(napi_value object, jobject buffer, jclass clazz);
 
+        bool ReleaseIfCollected(int javaObjectID);
+
         static constexpr int64_t kWrapperExternalCost = 1024;
 
         // Returns the class metadata stored on the per-instance JSInstanceInfo
@@ -199,6 +201,8 @@ namespace tns {
 
         void EnsureInstanceStrong(int javaObjectID);
 
+        void ReleaseCollectedWrapper(int javaObjectID);
+
         void MarkInstanceWeak(int javaObjectID);
 
         void FlushWeakIds();
@@ -252,6 +256,8 @@ namespace tns {
         jmethodID MAKE_INSTANCES_WEAK_METHOD_ID;
 
         jmethodID MAKE_INSTANCE_STRONG_METHOD_ID;
+
+        jmethodID RELEASE_IF_COLLECTED_METHOD_ID;
 
         napi_ref m_jsObjectCtor;
 

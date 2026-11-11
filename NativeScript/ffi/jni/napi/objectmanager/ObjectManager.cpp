@@ -52,6 +52,9 @@ ObjectManager::ObjectManager(jobject javaRuntimeObject) :
                                                      "(I)V");
     assert(MAKE_INSTANCE_STRONG_METHOD_ID != nullptr);
 
+    RELEASE_IF_COLLECTED_METHOD_ID = env.GetMethodID(runtimeClass, "releaseIfCollected", "(I)Z");
+    assert(RELEASE_IF_COLLECTED_METHOD_ID != nullptr);
+
     JAVA_LANG_CLASS = env.FindClass("java/lang/Class");
     assert(JAVA_LANG_CLASS != nullptr);
 
@@ -968,8 +971,42 @@ void ObjectManager::Link(napi_value object, uint32_t javaObjectID, jclass clazz,
 void ObjectManager::LinkBuffer(napi_value object, jobject buffer, jclass clazz) {
     int id = GetOrCreateObjectId(buffer);
     MarkObject(m_env, object);
+    napi_remove_wrap(m_env, object, nullptr);
     Link(object, id, clazz);
     MarkInstanceWeak(id);
+}
+
+bool ObjectManager::ReleaseIfCollected(int javaObjectID) {
+    JEnv env;
+    if (env.CallBooleanMethod(m_javaRuntimeObject, RELEASE_IF_COLLECTED_METHOD_ID,
+                              javaObjectID) != JNI_TRUE) {
+        return false;
+    }
+    ReleaseCollectedWrapper(javaObjectID);
+    return true;
+}
+
+void ObjectManager::ReleaseCollectedWrapper(int javaObjectID) {
+    napi_status status;
+    m_weakObjectIds.erase(javaObjectID);
+    m_pendingWeakIds.erase(javaObjectID);
+
+    auto proxy = m_idToProxy.find(javaObjectID);
+    if (proxy != m_idToProxy.end()) {
+        NAPI_GUARD(napi_delete_reference(m_env, proxy->second)) {}
+        m_idToProxy.erase(proxy);
+    }
+
+    auto object = m_idToObject.find(javaObjectID);
+    if (object != m_idToObject.end()) {
+        NAPI_GUARD(napi_delete_reference(m_env, object->second)) {}
+        m_idToObject.erase(object);
+    }
+
+    auto rt = Runtime::GetRuntimeUnchecked(m_env);
+    if (rt && !rt->is_destroying) {
+        rt->js_method_cache->cleanupObject(javaObjectID);
+    }
 }
 
 bool ObjectManager::CloneLink(napi_value src, napi_value dest) {

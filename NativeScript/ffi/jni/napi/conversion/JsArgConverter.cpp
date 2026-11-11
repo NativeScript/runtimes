@@ -158,6 +158,11 @@ namespace {
         return ArgConverter::ConvertToString(env, name);
     }
 
+    bool ReleaseCollectedBuffer(napi_env env, napi_value object, ObjectManager *objectManager,
+                                int id) {
+        return id != -1 && JsArgConverter::IsArrayBufferLike(env, object) && objectManager->ReleaseIfCollected(id);
+    }
+
     const char *TypeName(napi_valuetype type) {
         switch (type) {
             case napi_undefined:
@@ -1061,8 +1066,21 @@ JsArgConverter::~JsArgConverter() {
 
 JniLocalRef JsArgConverter::GetOrLinkJavaObject(napi_env env, napi_value object,
                                                 ObjectManager *objectManager) {
-    JniLocalRef javaObject = objectManager->GetJavaObjectByJsObject(object);
+    int id = -1;
+    JniLocalRef javaObject;
+    bool released = false;
+    try {
+        javaObject = objectManager->GetJavaObjectByJsObject(object, &id);
+    } catch (NativeScriptException &) {
+        released = ReleaseCollectedBuffer(env, object, objectManager, id);
+        if (!released) {
+            throw;
+        }
+    }
     if (!javaObject.IsNull()) {
+        return javaObject;
+    }
+    if (id != -1 && !released && !ReleaseCollectedBuffer(env, object, objectManager, id)) {
         return javaObject;
     }
 
