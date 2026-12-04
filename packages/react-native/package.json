@@ -43,7 +43,8 @@
     "native-api",
     "NativeScriptNativeApi.podspec",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "peerDependencies": {
     "expo": "*",
