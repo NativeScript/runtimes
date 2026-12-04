@@ -1148,6 +1148,15 @@ var es5_visitors = (function () {
 
         for (var i = 0; i < nodes.length; i++) {
           var argument = nodes[i].argument;
+          // swc: return (0, call_super._)(this, Derived);
+          var callSuperMember = argument?.callee?.expressions?.[1];
+          if (
+            types.isCallExpression(argument) &&
+            types.isMemberExpression(callSuperMember) &&
+            callSuperMember.object.name?.includes("call_super")
+          ) {
+            return config.isPrimJS ? argument : callSuperMember;
+          }
           if (!types.isLogicalExpression(argument)) {
             continue;
           }
