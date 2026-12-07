@@ -1,9 +1,10 @@
 name: Changelog
 
-# pull_request_target so the comment can be posted on PRs from forks. No PR
-# code is checked out or run; only the list of changed files is read.
+# pull_request, not pull_request_target: the organization's Actions policy
+# blocks pull_request_target outside the CLA workflow. Pull requests from forks
+# get a read-only token, so they get the failing check without the comment.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
@@ -13,7 +14,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           script: |
             const marker = "<!-- changelog-check -->";
@@ -36,6 +37,15 @@ jobs:
               missing.push("packages/react-native/CHANGELOG.md");
             }
 
+            async function tryComment(action) {
+              try {
+                await action();
+              } catch (error) {
+                if (error.status !== 403) throw error;
+                core.info("Read-only token (pull request from a fork); not commenting.");
+              }
+            }
+
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo,
               issue_number: pr.number,
@@ -45,7 +55,7 @@ jobs:
 
             if (skip || missing.length === 0) {
               if (existing) {
-                await github.rest.issues.deleteComment({ ...context.repo, comment_id: existing.id });
+                await tryComment(() => github.rest.issues.deleteComment({ ...context.repo, comment_id: existing.id }));
               }
               return;
             }
@@ -60,8 +70,10 @@ jobs:
             ].join("\n");
 
             if (existing) {
-              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+              await tryComment(() => github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body }));
             } else {
-              await github.rest.issues.createComment({ ...context.repo, issue_number: pr.number, body });
+              await tryComment(() => github.rest.issues.createComment({ ...context.repo, issue_number: pr.number, body }));
             }
-            core.setFailed(`Missing changelog entry: ${missing.join(", ")}`);
+            core.setFailed(
+              `Missing changelog entry: ${missing.join(", ")}. Add it under "## Unreleased", or add the no-changelog label if the change needs none.`,
+            );
