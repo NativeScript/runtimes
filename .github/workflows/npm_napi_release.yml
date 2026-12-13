@@ -50,6 +50,8 @@ jobs:
             sudo mkdir -p /usr/local/bin
             sudo ln -sf "$(command -v cmake)" /usr/local/bin/cmake
           fi
+          # build_metadata_generator.sh builds symbol-analyzer for x86_64 and arm64; the runner's Rust has only its host target.
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - name: Bump versions for dev release
         if: ${{ !contains(github.ref, 'refs/tags/') }}
         run: |
