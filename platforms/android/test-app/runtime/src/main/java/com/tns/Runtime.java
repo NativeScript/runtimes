@@ -1081,6 +1081,15 @@ public class Runtime {
         return instance;
     }
 
+    @RuntimeCallable
+    private boolean releaseIfCollected(int javaObjectID) {
+        if (objectTable.get(javaObjectID) != null) {
+            return false;
+        }
+        objectTable.remove(javaObjectID);
+        return true;
+    }
+
     private Integer getJavaObjectID(Object obj) {
         int id = objectTable.findId(obj);
         return id == ObjectTable.NO_ID ? null : id;

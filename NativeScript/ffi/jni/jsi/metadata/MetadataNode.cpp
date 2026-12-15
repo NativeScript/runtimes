@@ -14,6 +14,7 @@
 #include "File.h"
 #include "Runtime.h"
 #include "ArgConverter.h"
+#include "JsArgConverter.h"
 #include "FieldCallbackData.h"
 #include "MetadataBuilder.h"
 #include "ArgsWrapper.h"
@@ -2265,7 +2266,7 @@ int MetadataNode::MatchDirectSignature(MethodCallbackData *data, const JsValue *
     for (size_t i = 0; i < argc; i++) {
         const JsValue &arg = args[i];
         if (arg.isObject()) return kDirectSignatureUnsupported;
-        if (arg.isNull() || arg.isUndefined()) {
+        if (arg.isNull() || arg.isUndefined() || arg.isBigInt() || arg.isSymbol()) {
             hasUnknownArgument = true;
             continue;
         }
@@ -2467,6 +2468,10 @@ JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
                     } else {
                         if (!args[i].isObject()) return kMetadataMismatch;
                         if (MetadataNode::GetNullNode(rt, args[i]) != nullptr) return kMetadataMismatch;
+                        if (parameterType[0] == '[' && JsArgConverter::IsArrayBufferLike(rt, args[i])) {
+                            hasUnknownArgument = true;
+                            continue;
+                        }
                         auto actualObject = initialCallbackData->objectManager->GetJavaObjectByJsObject(args[i]);
                         if (actualObject.IsNull()) {
                             // JS array for an array parameter, or a JS value

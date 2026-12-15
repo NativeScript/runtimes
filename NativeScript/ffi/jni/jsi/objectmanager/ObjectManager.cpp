@@ -52,6 +52,9 @@ ObjectManager::ObjectManager(jobject javaRuntimeObject) :
                                                      "(I)V");
     assert(MAKE_INSTANCE_STRONG_METHOD_ID != nullptr);
 
+    RELEASE_IF_COLLECTED_METHOD_ID = env.GetMethodID(runtimeClass, "releaseIfCollected", "(I)Z");
+    assert(RELEASE_IF_COLLECTED_METHOD_ID != nullptr);
+
     JAVA_LANG_CLASS = env.FindClass("java/lang/Class");
     assert(JAVA_LANG_CLASS != nullptr);
 
@@ -646,7 +649,7 @@ JsValue ObjectManager::GetJsObjectByJavaObject(int javaObjectID) {
     }
 
     MetadataNode *node = GetInstanceNode(instance);
-    if (node != nullptr && !node->isArray()) return instance;
+    if (node == nullptr || !node->isArray()) return instance;
     return GetOrCreateProxy(javaObjectID, instance);
 }
 
@@ -778,6 +781,35 @@ void ObjectManager::Link(const JsValue &object, uint32_t javaObjectID, jclass cl
         handle.weak = engine::WeakObject(*m_rt, object);
     }
     m_idToObject[javaObjectID] = std::move(handle);
+}
+
+void ObjectManager::LinkBuffer(const JsValue &object, jobject buffer, jclass clazz) {
+    int id = GetOrCreateObjectId(buffer);
+    MarkObject(*m_rt, object);
+    Link(object, id, clazz);
+    MarkInstanceWeak(id);
+}
+
+bool ObjectManager::ReleaseIfCollected(int javaObjectID) {
+    JEnv env;
+    if (env.CallBooleanMethod(m_javaRuntimeObject, RELEASE_IF_COLLECTED_METHOD_ID,
+                              javaObjectID) != JNI_TRUE) {
+        return false;
+    }
+    ReleaseCollectedWrapper(javaObjectID);
+    return true;
+}
+
+void ObjectManager::ReleaseCollectedWrapper(int javaObjectID) {
+    m_weakObjectIds.erase(javaObjectID);
+    m_pendingWeakIds.erase(javaObjectID);
+    m_idToProxy.erase(javaObjectID);
+    m_idToObject.erase(javaObjectID);
+
+    auto rt = Runtime::GetRuntimeUnchecked(*m_rt);
+    if (rt && !rt->is_destroying) {
+        rt->js_method_cache->cleanupObject(javaObjectID);
+    }
 }
 
 ObjectManager::JSInstanceInfo::~JSInstanceInfo() {
