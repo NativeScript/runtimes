@@ -161,6 +161,21 @@ describe("Tests array operations", function () {
 			});
 		});
 
+		it("throws to JS and leaves the element unchanged when the conversion throws", function () {
+			["Float", "Double", "Byte", "Short", "Integer"].forEach(function (wrapperName) {
+				var arr = createArray(wrapperName);
+				arr[0] = 5;
+
+				expect(function () { arr[0] = Symbol("x"); }).toThrowError(TypeError);
+				expect(arr[0]).toBe(5);
+
+				expect(function () {
+					arr[0] = { valueOf: function () { throw new RangeError("valueOf"); } };
+				}).toThrowError(RangeError);
+				expect(arr[0]).toBe(5);
+			});
+		});
+
 		it("uses valueOf of an object assigned to byte, short and int arrays", function () {
 			["Byte", "Short", "Integer"].forEach(function (wrapperName) {
 				var arr = createArray(wrapperName);

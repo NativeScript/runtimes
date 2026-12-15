@@ -12,30 +12,22 @@ namespace coerce {
 
 // Each conversion returns a value that is already the right type as it always did. Only when it is
 // not is the value coerced the way the classic V8 runtime does (ToNumber, ToInt32, ToBoolean). A
-// coercion that throws, such as a Symbol, yields 0 / false and leaves no exception behind.
+// coercion that throws, such as a Symbol, throws to JS.
 
 inline double CoerceToDouble(JsRuntime &rt, const JsValue &value) {
-    try {
-        JsValue ctor = rt.global().getProperty(rt, "Number");
-        JsFunction fn = ctor.asObjectBorrowed(rt).asFunction(rt);
-        JsValue argument(rt, value);
-        JsValue result = fn.callWithThis(rt, rt.global(), &argument, 1);
-        return result.isNumber() ? result.getNumber() : std::numeric_limits<double>::quiet_NaN();
-    } catch (JsError &) {
-        return 0;
-    }
+    JsValue ctor = rt.global().getProperty(rt, "Number");
+    JsFunction fn = ctor.asObjectBorrowed(rt).asFunction(rt);
+    JsValue argument(rt, value);
+    JsValue result = fn.callWithThis(rt, rt.global(), &argument, 1);
+    return result.isNumber() ? result.getNumber() : std::numeric_limits<double>::quiet_NaN();
 }
 
 inline bool CoerceToBool(JsRuntime &rt, const JsValue &value) {
-    try {
-        JsValue ctor = rt.global().getProperty(rt, "Boolean");
-        JsFunction fn = ctor.asObjectBorrowed(rt).asFunction(rt);
-        JsValue argument(rt, value);
-        JsValue result = fn.callWithThis(rt, rt.global(), &argument, 1);
-        return result.isBool() && result.getBool();
-    } catch (JsError &) {
-        return false;
-    }
+    JsValue ctor = rt.global().getProperty(rt, "Boolean");
+    JsFunction fn = ctor.asObjectBorrowed(rt).asFunction(rt);
+    JsValue argument(rt, value);
+    JsValue result = fn.callWithThis(rt, rt.global(), &argument, 1);
+    return result.isBool() && result.getBool();
 }
 
 inline double ToDouble(JsRuntime &rt, const JsValue &value) {
