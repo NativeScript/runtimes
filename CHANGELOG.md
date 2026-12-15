@@ -1,3 +1,13 @@
 # Changelog
 
 ## Unreleased
+
+### Android
+
+- Pass strings across the JNI bridge as UTF-16, cache the thread's JNIEnv, resolve primitive and String call sites without the overload matcher, resolve return classes once per call site, create wrappers on the class prototype, read numeric array arguments in bulk, create `ArrayBuffer.from` without `ByteBuffer.isDirect`, and speed up object lifecycle and call paths.
+- Release Java-returned wrappers when JavaScript drops them, and release JS errors handed to Java instead of leaking a handle per throw.
+- Keep native tombstones and record runtime crash breadcrumbs.
+- Guard MetadataNode's process-wide node caches.
+- Load prebuilt classes for constructor-less and dollar-named extends, including SWC-compiled `return` super calls.
+- Convert typed arrays passed to Java calls, and surface throwing getters during bulk number reads on every engine.
+- Skip the V8 ES module cleanup the Android build does not link.
