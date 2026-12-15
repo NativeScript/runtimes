@@ -10,4 +10,5 @@
 - Guard MetadataNode's process-wide node caches.
 - Load prebuilt classes for constructor-less and dollar-named extends, including SWC-compiled `return` super calls.
 - Convert typed arrays passed to Java calls, and surface throwing getters during bulk number reads on every engine.
+- Convert values assigned to primitive array elements like the V8 runtime, and throw to JS when that conversion throws.
 - Skip the V8 ES module cleanup the Android build does not link.
