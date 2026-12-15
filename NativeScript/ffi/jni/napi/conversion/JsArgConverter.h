@@ -50,22 +50,17 @@ namespace tns {
 
         static BufferCastType GetCastType(napi_typedarray_type type);
 
-        static JniLocalRef GetByteBuffer(napi_env env, napi_value object, bool isArrayBuffer, bool isTypedArray, bool isDataView);
+        static bool IsArrayBufferLike(napi_env env, napi_value object);
 
+        static JniLocalRef GetOrLinkJavaObject(napi_env env, napi_value object, ObjectManager* objectManager);
 
-
-        static jmethodID BYTE_ORDER_METHOD_ID;
-        static jmethodID BYTE_ORDER_ENUM_ID;
-        static jmethodID AS_SHORT_BUFFER;
-        static jmethodID AS_INT_BUFFER;
-        static jmethodID AS_LONG_BUFFER;
-        static jmethodID AS_FLOAT_BUFFER;
-        static jmethodID AS_DOUBLE_BUFFER;
     private:
 
         bool ConvertArg(napi_env env, napi_value arg, int index);
 
-        bool ConvertJavaScriptArray(napi_env env, napi_value jsArr, int index);
+        bool ConvertJavaScriptArray(napi_env env, napi_value source, size_t length, int index, std::string &failure);
+
+        bool ConvertArrayBufferToJavaArray(napi_env env, napi_value source, int index, std::string &failure);
 
         bool ConvertJavaScriptNumber(napi_env env, napi_value jsValue, int index, bool isNumberObject);
 

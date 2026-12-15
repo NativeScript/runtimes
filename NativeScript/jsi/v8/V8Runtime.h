@@ -1288,6 +1288,7 @@ class Array : public Object {
     v8::Local<v8::Array> array = local(runtime).As<v8::Array>();
     size_t count = static_cast<size_t>(array->Length());
     if (count > capacity) count = capacity;
+    v8::TryCatch tryCatch(runtime.isolate());
     struct State {
       double* out;
       size_t count;

@@ -591,6 +591,7 @@ napi_status js_get_array_doubles(napi_env env, napi_value array, double* out, ui
   v8::Local<v8::Array> jsArray = value.As<v8::Array>();
   uint32_t count = jsArray->Length();
   if (count > capacity) count = capacity;
+  v8::TryCatch tryCatch(env->isolate);
 
   struct State {
     double* out;
