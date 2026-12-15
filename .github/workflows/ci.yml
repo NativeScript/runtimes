@@ -125,7 +125,9 @@ jobs:
 
   performance:
     name: Performance (${{ matrix.engine }})
-    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    # Shared runners are too noisy for these micro-benchmarks to gate every pull request; run them
+    # only on pull requests labelled `perf`.
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'perf')
     runs-on: macos-26
     strategy:
       fail-fast: false
