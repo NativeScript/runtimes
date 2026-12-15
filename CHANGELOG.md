@@ -12,3 +12,9 @@
 - Convert typed arrays passed to Java calls, and surface throwing getters during bulk number reads on every engine.
 - Convert values assigned to primitive array elements like the V8 runtime, and throw to JS when that conversion throws.
 - Skip the V8 ES module cleanup the Android build does not link.
+
+### Apple
+
+- Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
+- Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
+- Hermes: bridge objects stay in the runtime that created them and the bridge survives that runtime's teardown.
