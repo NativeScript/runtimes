@@ -496,6 +496,11 @@ napi_value ObjCBridgeState::getObject(napi_env env, id obj, napi_value construct
     NAPI_THROW_LAST_ERROR
     return nullptr;
   }
+  auto bridgedClass = classesByPointer.find(cls);
+  if (bridgedClass == classesByPointer.end() ||
+      bridgedClass->second->metadataOffset != MD_SECTION_OFFSET_NULL) {
+    prototype = runtimeProtocolPrototype(env, cls, prototype);
+  }
 
   NAPI_GUARD(napi_create_object(env, &result)) {
     NAPI_THROW_LAST_ERROR
@@ -703,6 +708,97 @@ napi_value findConstructorForObject(napi_env env, ObjCBridgeState* bridgeState, 
   }
 
   return nullptr;
+}
+
+// Conformance declared outside a public header (a class extension, a
+// category, or a private class implementing a public protocol) is invisible
+// to metadata but real at runtime. Those protocols' members go on a per-class
+// prototype below the resolved one, limited to names its chain lacks, so
+// metadata-declared members always win and complete classes are unaffected.
+napi_value ObjCBridgeState::runtimeProtocolPrototype(napi_env env, Class cls,
+                                                     napi_value basePrototype) {
+  auto cached = runtimeProtocolPrototypes.find(cls);
+  if (cached != runtimeProtocolPrototypes.end()) {
+    return cached->second != nullptr ? get_ref_value(env, cached->second) : basePrototype;
+  }
+  runtimeProtocolPrototypes[cls] = nullptr;
+
+  std::vector<ObjCProtocol*> protocols;
+  std::unordered_set<Protocol*> visited;
+  std::function<void(Protocol*)> visit = [&](Protocol* protocol) {
+    if (protocol == nullptr || !visited.insert(protocol).second) {
+      return;
+    }
+    auto find = mdProtocolsByPointer.find(protocol);
+    if (find != mdProtocolsByPointer.end()) {
+      if (auto bridged = getProtocol(env, find->second)) {
+        protocols.push_back(bridged);
+      }
+    }
+    unsigned int count = 0;
+    Protocol* __unsafe_unretained* inherited = protocol_copyProtocolList(protocol, &count);
+    for (unsigned int i = 0; i < count; i++) {
+      visit(inherited[i]);
+    }
+    free(inherited);
+  };
+  for (Class current = cls; current != nil; current = class_getSuperclass(current)) {
+    unsigned int count = 0;
+    Protocol* __unsafe_unretained* adopted = class_copyProtocolList(current, &count);
+    for (unsigned int i = 0; i < count; i++) {
+      visit(adopted[i]);
+    }
+    free(adopted);
+  }
+  if (protocols.empty()) {
+    return basePrototype;
+  }
+
+  napi_value holder = nullptr;
+  napi_value prototype = nullptr;
+  if (napi_define_class(env, class_getName(cls), NAPI_AUTO_LENGTH, ObjCProtocol::jsConstructor,
+                        nullptr, 0, nullptr, &holder) != napi_ok ||
+      napi_get_named_property(env, holder, "prototype", &prototype) != napi_ok) {
+    return basePrototype;
+  }
+  for (auto protocol : protocols) {
+    ObjCClassMember::defineMembers(env, protocol->members, protocol->membersOffset, holder);
+  }
+
+  napi_value names = nullptr;
+  uint32_t length = 0;
+  if (napi_get_all_property_names(env, prototype, napi_key_own_only, napi_key_skip_symbols,
+                                  napi_key_numbers_to_strings, &names) != napi_ok ||
+      napi_get_array_length(env, names, &length) != napi_ok) {
+    return basePrototype;
+  }
+  uint32_t added = 0;
+  for (uint32_t i = 0; i < length; i++) {
+    napi_value name = nullptr;
+    napi_get_element(env, names, i, &name);
+    bool inherited = false;
+    napi_has_property(env, basePrototype, name, &inherited);
+    if (inherited) {
+      napi_delete_property(env, prototype, name, nullptr);
+    } else {
+      added++;
+    }
+  }
+  if (added == 0) {
+    return basePrototype;
+  }
+
+  napi_value global = nullptr, object = nullptr, setPrototypeOf = nullptr;
+  napi_get_global(env, &global);
+  napi_get_named_property(env, global, "Object", &object);
+  napi_get_named_property(env, object, "setPrototypeOf", &setPrototypeOf);
+  napi_value argv[2] = {prototype, basePrototype};
+  if (napi_call_function(env, object, setPrototypeOf, 2, argv, nullptr) != napi_ok) {
+    return basePrototype;
+  }
+
+  runtimeProtocolPrototypes[cls] = make_ref(env, prototype);
+  return prototype;
 }
 
 // Get a napi_value for an Objective-C object, creating it if it doesn't exist.

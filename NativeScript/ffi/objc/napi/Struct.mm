@@ -652,7 +652,11 @@ napi_value StructObject::defineJSClass(napi_env env, StructInfo* info) {
 
 bool StructObject::isInstance(napi_env env, napi_value object) {
   bool matches = false;
-  return object != nullptr &&
+  // Type-tag checks coerce their argument to an object, which throws for null
+  // and undefined (e.g. a null pointer field).
+  napi_valuetype type = napi_undefined;
+  return object != nullptr && napi_typeof(env, object, &type) == napi_ok &&
+         type == napi_object &&
          napi_check_object_type_tag(env, object, &kStructObjectTypeTag,
                                     &matches) == napi_ok &&
          matches && StructObject::unwrap(env, object) != nullptr;

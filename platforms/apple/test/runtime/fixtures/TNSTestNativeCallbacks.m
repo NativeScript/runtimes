@@ -412,6 +412,23 @@
 
 @end
 
+// A class with no public header at all, like the private class behind
+// UIViewControllerTransitionCoordinator: metadata only knows the protocol.
+@interface TNSProtocolOnlyPrivateImplementor : NSObject <TNSProtocolOnlyBlockProtocol>
+@end
+
+@implementation TNSProtocolOnlyPrivateImplementor
+
+- (void)invokeBlockCallback:(void (^)(NSInteger value))callback {
+  callback(42);
+}
+
+- (NSInteger)invokeBlockCallbackReturningSum:(NSInteger (^)(NSInteger a, NSInteger b))callback {
+  return callback(3, 4);
+}
+
+@end
+
 @implementation TNSProtocolOnlyMembersFactory
 
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithHiddenConformance {
@@ -420,6 +437,10 @@
 
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithDeclaredConformance {
   return [[TNSProtocolDeclaredMembersImplementor alloc] init];
+}
+
++ (id<TNSProtocolOnlyBlockProtocol>)createPrivateImplementor {
+  return [[TNSProtocolOnlyPrivateImplementor alloc] init];
 }
 
 @end

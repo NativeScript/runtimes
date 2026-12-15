@@ -182,6 +182,11 @@ class ObjCBridgeState {
   bool takeObjectFinalizer(JSObjectFinalizerContext* context);
 #endif
 
+  // Prototype for instances of cls carrying members of metadata-known
+  // protocols cls adopts only at runtime that basePrototype's chain lacks.
+  // Returns basePrototype when there are none.
+  napi_value runtimeProtocolPrototype(napi_env env, Class cls, napi_value basePrototype);
+
   napi_value getObject(napi_env env, id object, napi_value constructor,
                        ObjectOwnership ownership = kUnownedObject);
   napi_value getObject(napi_env env, id object,
@@ -975,6 +980,7 @@ class ObjCBridgeState {
   std::unordered_map<Protocol*, MDSectionOffset> mdProtocolsByPointer;
   std::unordered_map<void*, id> nativeObjectsByBridgeWrapper;
   std::unordered_map<Class, napi_ref> constructorsByPointer;
+  std::unordered_map<Class, napi_ref> runtimeProtocolPrototypes;
   StructInfo* syntheticCGPointInfo = nullptr;
 
   std::unordered_map<std::string, Cif*> cifs;
