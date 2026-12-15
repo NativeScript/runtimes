@@ -18,6 +18,9 @@ std::unordered_map<const void*, std::unique_ptr<Builtins>> g_builtins;
 // borrow, so they come from two one-line scripts evaluated once per runtime.
 const char* const kStrictEqualsSource = "(function(a,b){return a===b;})";
 const char* const kInstanceOfSource = "(function(o,c){return o instanceof c;})";
+const char* const kToNumberSource = "(function(v){return +v;})";
+const char* const kToBooleanSource = "(function(v){return !!v;})";
+const char* const kToStringSource = "(function(v){return `${v}`;})";
 
 JsFunction evaluateFunction(JsRuntime& rt, const char* source,
                             const char* sourceURL) {
@@ -66,6 +69,10 @@ std::unique_ptr<Builtins> createBuiltins(JsRuntime& rt) {
       evaluateFunction(rt, kStrictEqualsSource, "<ns-strict-equals>");
   builtins->instanceOf =
       evaluateFunction(rt, kInstanceOfSource, "<ns-instance-of>");
+  builtins->toNumber = evaluateFunction(rt, kToNumberSource, "<ns-to-number>");
+  builtins->toBoolean = evaluateFunction(rt, kToBooleanSource, "<ns-to-boolean>");
+  builtins->toStringStrict =
+      evaluateFunction(rt, kToStringSource, "<ns-to-string>");
 
   return builtins;
 }
@@ -245,6 +252,30 @@ std::string js_util::coerce_to_string(JsRuntime& rt, const JsValue& value) {
   const JsValue args[] = {value};
   JsValue result =
       Builtins::of(rt).stringCoerce.call(rt, args, static_cast<size_t>(1));
+  return result.isString() ? result.asString(rt).utf8(rt) : std::string();
+}
+
+double js_util::to_number(JsRuntime& rt, const JsValue& value) {
+  if (value.isNumber()) return value.getNumber();
+  const JsValue args[] = {value};
+  JsValue result =
+      Builtins::of(rt).toNumber.call(rt, args, static_cast<size_t>(1));
+  return result.isNumber() ? result.getNumber() : 0;
+}
+
+bool js_util::to_boolean(JsRuntime& rt, const JsValue& value) {
+  if (value.isBool()) return value.getBool();
+  const JsValue args[] = {value};
+  JsValue result =
+      Builtins::of(rt).toBoolean.call(rt, args, static_cast<size_t>(1));
+  return result.isBool() && result.getBool();
+}
+
+std::string js_util::to_string_strict(JsRuntime& rt, const JsValue& value) {
+  if (value.isString()) return value.asString(rt).utf8(rt);
+  const JsValue args[] = {value};
+  JsValue result =
+      Builtins::of(rt).toStringStrict.call(rt, args, static_cast<size_t>(1));
   return result.isString() ? result.asString(rt).utf8(rt) : std::string();
 }
 

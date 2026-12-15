@@ -6,22 +6,86 @@
 #include "NumericCasts.h"
 #include "MetadataNode.h"
 #include "NativeScriptException.h"
+#include <cmath>
 #include <cstdlib>
 
 using namespace std;
 using namespace tns;
 
 namespace {
+    int32_t ToInt32(double value) {
+        if (value >= INT32_MIN && value <= INT32_MAX) {
+            return static_cast<int32_t>(value);
+        }
+        if (!std::isfinite(value)) {
+            return 0;
+        }
+        double wrapped = std::fmod(std::trunc(value), 4294967296.0);
+        if (wrapped < 0) {
+            wrapped += 4294967296.0;
+        }
+        return static_cast<int32_t>(static_cast<uint32_t>(wrapped));
+    }
+
+    struct NioBuffers {
+        jmethodID order;
+        jobject nativeOrder;
+        jmethodID asView[6];
+        jclass viewClass[6];
+    };
+
+    const NioBuffers &GetNioBuffers() {
+        static const NioBuffers nio = [] {
+            JEnv env;
+            NioBuffers n{};
+            jclass byteBuffer = env.FindClass("java/nio/ByteBuffer");
+            jclass byteOrder = env.FindClass("java/nio/ByteOrder");
+
+            n.order = env.GetMethodID(byteBuffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
+            auto nativeOrderId = env.GetStaticMethodID(byteOrder, "nativeOrder", "()Ljava/nio/ByteOrder;");
+            JniLocalRef nativeOrder(env.CallStaticObjectMethodA(byteOrder, nativeOrderId, nullptr));
+            n.nativeOrder = env.NewGlobalRef(nativeOrder);
+
+            struct View {
+                BufferCastType type;
+                const char *method;
+                const char *className;
+            };
+            const View views[] = {
+                    {BufferCastType::Byte,   nullptr,          "java/nio/ByteBuffer"},
+                    {BufferCastType::Short,  "asShortBuffer",  "java/nio/ShortBuffer"},
+                    {BufferCastType::Int,    "asIntBuffer",    "java/nio/IntBuffer"},
+                    {BufferCastType::Long,   "asLongBuffer",   "java/nio/LongBuffer"},
+                    {BufferCastType::Float,  "asFloatBuffer",  "java/nio/FloatBuffer"},
+                    {BufferCastType::Double, "asDoubleBuffer", "java/nio/DoubleBuffer"},
+            };
+            for (const auto &view : views) {
+                auto i = static_cast<int>(view.type);
+                n.viewClass[i] = env.FindClass(view.className);
+                if (view.method != nullptr) {
+                    n.asView[i] = env.GetMethodID(byteBuffer, view.method,
+                                                  string("()L") + view.className + ";");
+                }
+            }
+            return n;
+        }();
+        return nio;
+    }
+
     // The napi tree reads the element type from napi_get_typedarray_info. There is
     // no engine:: equivalent -- typed arrays are not part of the engine contract --
     // so the element type is taken from the view's own constructor name, which is
     // the same information by another route and needs no per-engine support.
-    tns::BufferCastType GetBufferCastType(JsRuntime &rt, const JsValue &view) {
-        auto ctor = view.asObjectBorrowed(rt).getProperty(rt, "constructor");
-        if (!ctor.isObject()) return tns::BufferCastType::Byte;
+    std::string ConstructorName(JsRuntime &rt, const JsValue &object) {
+        auto ctor = object.asObjectBorrowed(rt).getProperty(rt, "constructor");
+        if (!ctor.isObject()) return "object";
         auto name = ctor.asObjectBorrowed(rt).getProperty(rt, "name");
-        if (!name.isString()) return tns::BufferCastType::Byte;
-        std::string n = name.asString(rt).utf8(rt);
+        if (!name.isString()) return "object";
+        return name.asString(rt).utf8(rt);
+    }
+
+    tns::BufferCastType GetBufferCastType(JsRuntime &rt, const JsValue &view) {
+        std::string n = ConstructorName(rt, view);
 
         if (n == "Int16Array" || n == "Uint16Array") return tns::BufferCastType::Short;
         if (n == "Int32Array" || n == "Uint32Array") return tns::BufferCastType::Int;
@@ -29,6 +93,60 @@ namespace {
         if (n == "Float64Array") return tns::BufferCastType::Double;
         if (n == "BigInt64Array" || n == "BigUint64Array") return tns::BufferCastType::Long;
         return tns::BufferCastType::Byte;
+    }
+
+    bool ReleaseCollectedBuffer(JsRuntime &rt, const JsValue &object, ObjectManager *objectManager,
+                                int id) {
+        return id != -1 && JsArgConverter::IsArrayBufferLike(rt, object) && objectManager->ReleaseIfCollected(id);
+    }
+
+    size_t SameLayoutElementSize(const std::string &typeName, char javaElementType) {
+        switch (javaElementType) {
+            case 'B':
+                return typeName == "Int8Array" || typeName == "Uint8Array" ||
+                       typeName == "Uint8ClampedArray" ? 1 : 0;
+            case 'S':
+            case 'C':
+                return typeName == "Int16Array" || typeName == "Uint16Array" ? 2 : 0;
+            case 'I':
+                return typeName == "Int32Array" || typeName == "Uint32Array" ? 4 : 0;
+            case 'J':
+                return typeName == "BigInt64Array" || typeName == "BigUint64Array" ? 8 : 0;
+            case 'F':
+                return typeName == "Float32Array" ? 4 : 0;
+            case 'D':
+                return typeName == "Float64Array" ? 8 : 0;
+            default:
+                return 0;
+        }
+    }
+
+    bool ReadBuffer(JsRuntime &rt, const JsValue &object, uint8_t **data, size_t *length,
+                    BufferCastType *castType) {
+        auto borrowed = object.asObjectBorrowed(rt);
+        if (borrowed.isArrayBuffer(rt)) {
+            auto arrayBuffer = borrowed.getArrayBuffer(rt);
+            *data = arrayBuffer.data(rt);
+            *length = arrayBuffer.size(rt);
+            return true;
+        }
+
+        const bool isTypedArray = js_util::is_typedarray(rt, object);
+        if (!isTypedArray && !js_util::is_dataview(rt, object)) {
+            return false;
+        }
+        auto bufferValue = borrowed.getProperty(rt, "buffer");
+        if (!bufferValue.isObject()) {
+            return false;
+        }
+        auto arrayBuffer = bufferValue.asObject(rt).getArrayBuffer(rt);
+        *data = arrayBuffer.data(rt) +
+                (size_t) js_util::get_number(borrowed.getPropertyBorrowed(rt, "byteOffset"));
+        *length = (size_t) js_util::get_number(borrowed.getPropertyBorrowed(rt, "byteLength"));
+        if (isTypedArray) {
+            *castType = GetBufferCastType(rt, object);
+        }
+        return true;
     }
 }
 
@@ -134,13 +252,16 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
         if (js_util::is_array(rt, arg)) {
             success = typeSignature[0] == '[';
 
+            std::string failure;
             if (success) {
-                success = ConvertJavaScriptArray(rt, arg, index);
+                success = ConvertJavaScriptArray(rt, arg, arg.asObjectBorrowed(rt).getArray(rt).size(rt),
+                                                 index, failure);
             }
 
             if (!success) {
-                snprintf(buff, sizeof(buff), "Cannot convert array to %s at index %d",
-                         typeSignature.c_str(), index);
+                snprintf(buff, sizeof(buff), "Cannot convert array to %s at index %d%s%s",
+                         typeSignature.c_str(), index, failure.empty() ? "" : ": ",
+                         failure.c_str());
             }
         } else {
             auto objectManager = m_objectManager != nullptr
@@ -221,25 +342,18 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
                     break;
 
                 case CastType::None: {
-                    obj = objectManager->GetJavaObjectByJsObject(arg);
-
-                    if (obj.IsNull()) {
-                        bool isArrayBuffer = arg.asObjectBorrowed(rt).isArrayBuffer(rt);
-                        bool isTypedArray = false;
-                        bool isDataView = false;
-
-                        if (!isArrayBuffer) {
-                            isTypedArray = js_util::is_typedarray(rt, arg);
-                            if (!isTypedArray) {
-                                isDataView = js_util::is_dataview(rt, arg);
-                            }
+                    if (typeSignature[0] == '[' && IsArrayBufferLike(rt, arg)) {
+                        std::string failure;
+                        success = ConvertArrayBufferToJavaArray(rt, arg, index, failure);
+                        if (!success) {
+                            snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d%s%s",
+                                     ConstructorName(rt, arg).c_str(), typeSignature.c_str(), index,
+                                     failure.empty() ? "" : ": ", failure.c_str());
                         }
-
-                        if (isArrayBuffer || isDataView || isTypedArray) {
-                            obj = JsArgConverter::GetByteBuffer(rt, arg, isArrayBuffer,
-                                                                isTypedArray, isDataView);
-                        }
+                        break;
                     }
+
+                    obj = JsArgConverter::GetOrLinkJavaObject(rt, arg, objectManager);
 
                     if (!isHostObject) {
                         if (MetadataNode::GetNullNode(rt, arg) != nullptr) {
@@ -306,6 +420,9 @@ bool JsArgConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int index) {
     } else {
         SetConvertedObject(index, nullptr);
         success = false;
+        snprintf(buff, sizeof(buff), "Cannot convert %s to %s at index %d",
+                 arg.isBigInt() ? "bigint" : arg.isSymbol() ? "symbol" : "value",
+                 typeSignature.c_str(), index);
     }
 
     if (!success) {
@@ -393,125 +510,231 @@ bool JsArgConverter::ConvertJavaScriptString(JsRuntime &rt, const JsValue &jsVal
     return true;
 }
 
-bool JsArgConverter::ConvertJavaScriptArray(JsRuntime &rt, const JsValue &jsArr, int index) {
-    bool success = true;
-
-    jarray arr = nullptr;
-
-    auto jsArray = jsArr.asObjectBorrowed(rt).getArray(rt);
-    const jsize arrLength = (jsize) jsArray.size(rt);
+bool JsArgConverter::ConvertJavaScriptArray(JsRuntime &rt, const JsValue &source, size_t length,
+                                            int index, std::string &failure) {
+    if (length > INT32_MAX) {
+        return false;
+    }
+    const jsize arrLength = static_cast<jsize>(length);
 
     const auto &arraySignature = (*m_tokens)[index];
 
-    std::string elementType = arraySignature.substr(1);
+    JEnv jenv = GetJEnv();
 
-    const char elementTypePrefix = elementType[0];
+    try {
+        auto sourceObject = source.asObjectBorrowed(rt);
+        const bool isArray = sourceObject.isArray(rt);
+        JsArray jsArray = isArray ? sourceObject.getArray(rt) : JsArray(rt, 0);
 
-    jclass elementClass;
-    std::string strippedClassName;
+        auto elementAt = [&](jsize i) {
+            return isArray ? jsArray.getValueAtIndexBorrowed(rt, i)
+                           : sourceObject.getPropertyBorrowed(rt, JsValue(static_cast<uint32_t>(i)));
+        };
+        auto int32At = [&](jsize i) {
+            return ToInt32(js_util::to_number(rt, elementAt(i)));
+        };
+
+        jarray arr = nullptr;
+
+        switch (arraySignature[1]) {
+            case 'Z': {
+                std::vector<jboolean> bools(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    bools[i] = (jboolean) js_util::to_boolean(rt, elementAt(i));
+                }
+                arr = jenv.NewBooleanArray(arrLength);
+                jenv.SetBooleanArrayRegion((jbooleanArray) arr, 0, arrLength, bools.data());
+                break;
+            }
+            case 'B': {
+                std::vector<jbyte> bytes(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    bytes[i] = (jbyte) int32At(i);
+                }
+                arr = jenv.NewByteArray(arrLength);
+                jenv.SetByteArrayRegion((jbyteArray) arr, 0, arrLength, bytes.data());
+                break;
+            }
+            case 'C': {
+                std::vector<jchar> chars(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    std::string str = js_util::to_string_strict(rt, elementAt(i));
+                    chars[i] = str.empty() ? (jchar) 0 : (jchar) str[0];
+                }
+                arr = jenv.NewCharArray(arrLength);
+                jenv.SetCharArrayRegion((jcharArray) arr, 0, arrLength, chars.data());
+                break;
+            }
+            case 'S': {
+                std::vector<jshort> shorts(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    shorts[i] = (jshort) int32At(i);
+                }
+                arr = jenv.NewShortArray(arrLength);
+                jenv.SetShortArrayRegion((jshortArray) arr, 0, arrLength, shorts.data());
+                break;
+            }
+            case 'I': {
+                std::vector<jint> ints(arrLength);
+                std::vector<double> numbers(arrLength);
+                size_t copied = 0;
+                bool bulk = isArray &&
+                            jsArray.copyNumbers(rt, numbers.data(), (size_t) arrLength, &copied) &&
+                            copied == (size_t) arrLength;
+                for (jsize i = 0; bulk && i < arrLength; i++) {
+                    bulk = numbers[i] >= INT32_MIN && numbers[i] <= INT32_MAX;
+                    ints[i] = (jint) numbers[i];
+                }
+                for (jsize i = 0; !bulk && i < arrLength; i++) {
+                    ints[i] = (jint) int32At(i);
+                }
+                arr = jenv.NewIntArray(arrLength);
+                jenv.SetIntArrayRegion((jintArray) arr, 0, arrLength, ints.data());
+                break;
+            }
+            case 'J': {
+                std::vector<jlong> longs(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    longs[i] = (jlong) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewLongArray(arrLength);
+                jenv.SetLongArrayRegion((jlongArray) arr, 0, arrLength, longs.data());
+                break;
+            }
+            case 'F': {
+                std::vector<jfloat> floats(arrLength);
+                for (jsize i = 0; i < arrLength; i++) {
+                    floats[i] = (jfloat) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewFloatArray(arrLength);
+                jenv.SetFloatArrayRegion((jfloatArray) arr, 0, arrLength, floats.data());
+                break;
+            }
+            case 'D': {
+                std::vector<jdouble> doubles(arrLength);
+                size_t copied = 0;
+                bool bulk = isArray &&
+                            jsArray.copyNumbers(rt, doubles.data(), (size_t) arrLength, &copied) &&
+                            copied == (size_t) arrLength;
+                for (jsize i = 0; !bulk && i < arrLength; i++) {
+                    doubles[i] = (jdouble) js_util::to_number(rt, elementAt(i));
+                }
+                arr = jenv.NewDoubleArray(arrLength);
+                jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, arrLength, doubles.data());
+                break;
+            }
+            case 'L': {
+                jclass elementClass = jenv.FindClass(arraySignature.substr(2, arraySignature.length() - 3));
+                JniLocalRef objects(jenv.NewObjectArray(arrLength, elementClass, nullptr));
+                for (jsize i = 0; i < arrLength; i++) {
+                    JsValue element(rt, elementAt(i));
+                    JsArgToArrayConverter c(rt, element, false, (int) Type::Null,
+                                            m_objectManager != nullptr
+                                            ? m_objectManager
+                                            : Runtime::GetRuntime(rt)->GetObjectManager());
+                    jenv.SetObjectArrayElement((jobjectArray) objects, i, c.GetConvertedArg());
+                }
+                arr = (jarray) objects.Move();
+                break;
+            }
+            default:
+                return false;
+        }
+
+        SetConvertedObject(index, arr);
+        return true;
+    } catch (const JsError &e) {
+        failure = e.what();
+        return false;
+    }
+}
+
+
+bool JsArgConverter::ConvertArrayBufferToJavaArray(JsRuntime &rt, const JsValue &source, int index,
+                                                   std::string &failure) {
+    const char elementType = (*m_tokens)[index][1];
+
+    uint8_t *data = nullptr;
+    size_t byteLength = 0;
+    size_t elementSize = 1;
+    auto castType = BufferCastType::Byte;
+
+    if (js_util::is_typedarray(rt, source)) {
+        const std::string typeName = ConstructorName(rt, source);
+        elementSize = SameLayoutElementSize(typeName, elementType);
+        if (elementSize == 0) {
+            if (typeName == "BigInt64Array" || typeName == "BigUint64Array") {
+                return false;
+            }
+            const double count = js_util::get_number(source.asObjectBorrowed(rt).getPropertyBorrowed(rt, "length"));
+            return ConvertJavaScriptArray(rt, source, (size_t) count, index, failure);
+        }
+        if (!ReadBuffer(rt, source, &data, &byteLength, &castType)) {
+            return false;
+        }
+    } else if (elementType != 'B' || !ReadBuffer(rt, source, &data, &byteLength, &castType)) {
+        return false;
+    }
+
+    const size_t count = byteLength / elementSize;
+    if (count > INT32_MAX) {
+        return false;
+    }
+    const auto length = static_cast<jsize>(count);
+    const auto *bytes = static_cast<const uint8_t *>(data);
 
     JEnv jenv = GetJEnv();
-    switch (elementTypePrefix) {
-        case 'Z': {
-            arr = jenv.NewBooleanArray(arrLength);
-            std::vector<jboolean> bools(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                bools[i] = (jboolean) js_util::get_bool(jsArray.getValueAtIndexBorrowed(rt, i));
+    jarray arr;
+    switch (elementType) {
+        case 'B':
+            arr = jenv.NewByteArray(length);
+            if (length > 0) {
+                jenv.SetByteArrayRegion((jbyteArray) arr, 0, length, reinterpret_cast<const jbyte *>(bytes));
             }
-            jenv.SetBooleanArrayRegion((jbooleanArray) arr, 0, arrLength, bools.data());
             break;
-        }
-        case 'B': {
-            arr = jenv.NewByteArray(arrLength);
-            std::vector<jbyte> bytes(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                bytes[i] = (jbyte) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
+        case 'S':
+            arr = jenv.NewShortArray(length);
+            if (length > 0) {
+                jenv.SetShortArrayRegion((jshortArray) arr, 0, length, reinterpret_cast<const jshort *>(bytes));
             }
-            jenv.SetByteArrayRegion((jbyteArray) arr, 0, arrLength, bytes.data());
             break;
-        }
-        case 'C': {
-            arr = jenv.NewCharArray(arrLength);
-            std::vector<jchar> chars(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                std::string str = js_util::get_string_value(rt,
-                                                            jsArray.getValueAtIndexBorrowed(rt, i));
-                chars[i] = str.empty() ? (jchar) 0 : (jchar) str[0];
+        case 'C':
+            arr = jenv.NewCharArray(length);
+            if (length > 0) {
+                jenv.SetCharArrayRegion((jcharArray) arr, 0, length, reinterpret_cast<const jchar *>(bytes));
             }
-            jenv.SetCharArrayRegion((jcharArray) arr, 0, arrLength, chars.data());
             break;
-        }
-        case 'S': {
-            arr = jenv.NewShortArray(arrLength);
-            std::vector<jshort> shorts(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                shorts[i] = (jshort) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
+        case 'I':
+            arr = jenv.NewIntArray(length);
+            if (length > 0) {
+                jenv.SetIntArrayRegion((jintArray) arr, 0, length, reinterpret_cast<const jint *>(bytes));
             }
-            jenv.SetShortArrayRegion((jshortArray) arr, 0, arrLength, shorts.data());
             break;
-        }
-        case 'I': {
-            arr = jenv.NewIntArray(arrLength);
-            std::vector<jint> ints(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                ints[i] = (jint) js_util::get_int32(jsArray.getValueAtIndexBorrowed(rt, i));
+        case 'J':
+            arr = jenv.NewLongArray(length);
+            if (length > 0) {
+                jenv.SetLongArrayRegion((jlongArray) arr, 0, length, reinterpret_cast<const jlong *>(bytes));
             }
-            jenv.SetIntArrayRegion((jintArray) arr, 0, arrLength, ints.data());
             break;
-        }
-        case 'J': {
-            arr = jenv.NewLongArray(arrLength);
-            std::vector<jlong> longs(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                longs[i] = (jlong) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
+        case 'F':
+            arr = jenv.NewFloatArray(length);
+            if (length > 0) {
+                jenv.SetFloatArrayRegion((jfloatArray) arr, 0, length, reinterpret_cast<const jfloat *>(bytes));
             }
-            jenv.SetLongArrayRegion((jlongArray) arr, 0, arrLength, longs.data());
             break;
-        }
-        case 'F': {
-            arr = jenv.NewFloatArray(arrLength);
-            std::vector<jfloat> floats(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                floats[i] = (jfloat) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetFloatArrayRegion((jfloatArray) arr, 0, arrLength, floats.data());
-            break;
-        }
-        case 'D': {
-            arr = jenv.NewDoubleArray(arrLength);
-            std::vector<jdouble> doubles(arrLength);
-            for (jsize i = 0; i < arrLength; i++) {
-                doubles[i] = (jdouble) js_util::get_number(jsArray.getValueAtIndexBorrowed(rt, i));
-            }
-            jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, arrLength, doubles.data());
-            break;
-        }
-        case 'L':
-            strippedClassName = elementType.substr(1, elementType.length() - 2);
-            elementClass = jenv.FindClass(strippedClassName);
-            arr = jenv.NewObjectArray(arrLength, elementClass, nullptr);
-            for (jsize i = 0; i < arrLength; i++) {
-                JsValue element = jsArray.getValueAtIndex(rt, i);
-                JsArgToArrayConverter c(rt, element, false, (int) Type::Null,
-                                        m_objectManager != nullptr
-                                        ? m_objectManager
-                                        : Runtime::GetRuntime(rt)->GetObjectManager());
-                jobject o = c.GetConvertedArg();
-                jenv.SetObjectArrayElement((jobjectArray) arr, (int) i, o);
+        case 'D':
+            arr = jenv.NewDoubleArray(length);
+            if (length > 0) {
+                jenv.SetDoubleArrayRegion((jdoubleArray) arr, 0, length, reinterpret_cast<const jdouble *>(bytes));
             }
             break;
         default:
-            success = false;
-            break;
+            return false;
     }
 
-    if (success) {
-        SetConvertedObject(index, arr);
-    }
-
-    return success;
+    SetConvertedObject(index, arr);
+    return true;
 }
-
 
 template<typename T>
 bool JsArgConverter::ConvertFromCastFunctionObject(T value, int index) {
@@ -596,149 +819,55 @@ JsArgConverter::~JsArgConverter() {
     }
 }
 
-JniLocalRef JsArgConverter::GetByteBuffer(JsRuntime &rt, const JsValue &object, bool isArrayBuffer,
-                                          bool isTypedArray, bool isDataView) {
-    JEnv jEnv;
+JniLocalRef JsArgConverter::GetOrLinkJavaObject(JsRuntime &rt, const JsValue &object,
+                                                ObjectManager *objectManager) {
+    int id = -1;
+    JniLocalRef javaObject;
+    bool released = false;
+    try {
+        javaObject = objectManager->GetJavaObjectByJsObject(object, &id);
+    } catch (NativeScriptException &) {
+        released = ReleaseCollectedBuffer(rt, object, objectManager, id);
+        if (!released) {
+            throw;
+        }
+    }
+    if (!javaObject.IsNull()) {
+        return javaObject;
+    }
+    if (id != -1 && !released && !ReleaseCollectedBuffer(rt, object, objectManager, id)) {
+        return javaObject;
+    }
 
-    BufferCastType bufferCastType = tns::BufferCastType::Byte;
-    size_t offset = 0;
-    size_t length = 0;
     uint8_t *data = nullptr;
-
-    if (isTypedArray || isDataView) {
-        // The napi tree reads the view's data pointer (which already points at
-        // the view's start) and then adds byteOffset again. Going through the
-        // backing ArrayBuffer instead makes `data + offset` the view start
-        // exactly once; the two agree wherever byteOffset is 0.
-        auto view = object.asObjectBorrowed(rt);
-        auto bufferValue = view.getProperty(rt, "buffer");
-        if (!bufferValue.isObject()) {
-            return JniLocalRef();
-        }
-        auto arrayBuffer = bufferValue.asObject(rt).getArrayBuffer(rt);
-        data = arrayBuffer.data(rt);
-        offset = (size_t) js_util::get_number(view.getPropertyBorrowed(rt, "byteOffset"));
-
-        if (isTypedArray) {
-            length = arrayBuffer.size(rt);
-            bufferCastType = GetBufferCastType(rt, object);
-        } else {
-            length = (size_t) js_util::get_number(view.getPropertyBorrowed(rt, "byteLength"));
-        }
-    } else if (isArrayBuffer) {
-        auto arrayBuffer = object.asObjectBorrowed(rt).getArrayBuffer(rt);
-        data = arrayBuffer.data(rt);
-        length = arrayBuffer.size(rt);
+    size_t length = 0;
+    auto castType = BufferCastType::Byte;
+    if (!ReadBuffer(rt, object, &data, &length, &castType)) {
+        return javaObject;
     }
 
-    jobject directBuffer;
-
-    if (isDataView || isTypedArray) {
-        directBuffer = jEnv.NewDirectByteBuffer(data + offset, length);
-    } else {
-        directBuffer = jEnv.NewDirectByteBuffer(data, length);
+    if (length > INT32_MAX) {
+        throw NativeScriptException("Cannot pass a buffer larger than 2 GiB to Java");
     }
 
+    const auto &nio = GetNioBuffers();
+    auto type = static_cast<int>(castType);
 
-    auto directBufferClazz = jEnv.GetObjectClass(directBuffer);
-
-    auto byteOrderId = BYTE_ORDER_METHOD_ID;
-
-    if (!BYTE_ORDER_METHOD_ID) {
-        byteOrderId = jEnv.GetMethodID(directBufferClazz, "order",
-                                       "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
-        BYTE_ORDER_METHOD_ID = byteOrderId;
+    JEnv jEnv;
+    JniLocalRef bytes(jEnv.NewDirectByteBuffer(data, static_cast<jlong>(length)));
+    JniLocalRef ordered(jEnv.CallObjectMethod(bytes, nio.order, nio.nativeOrder));
+    JniLocalRef view;
+    if (nio.asView[type] != nullptr) {
+        view = JniLocalRef(jEnv.CallObjectMethodA(ordered, nio.asView[type], nullptr));
     }
+    JniLocalRef &buffer = view.IsNull() ? ordered : view;
 
-    auto byteOrderClazz = jEnv.FindClass("java/nio/ByteOrder");
+    objectManager->LinkBuffer(object, buffer, nio.viewClass[type]);
 
-    auto byteOrderEnumId = BYTE_ORDER_ENUM_ID;
-
-    if (!byteOrderEnumId) {
-        byteOrderEnumId = jEnv.GetStaticMethodID(byteOrderClazz,
-                                                 "nativeOrder",
-                                                 "()Ljava/nio/ByteOrder;");
-        BYTE_ORDER_ENUM_ID = byteOrderEnumId;
-    }
-
-    auto nativeByteOrder = jEnv.CallStaticObjectMethodA(byteOrderClazz,
-                                                        byteOrderEnumId,
-                                                        nullptr);
-
-    directBuffer = jEnv.CallObjectMethod(directBuffer, byteOrderId,
-                                         nativeByteOrder);
-
-    jobject buffer;
-
-    if (bufferCastType == BufferCastType::Short) {
-        auto id = AS_SHORT_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asShortBuffer",
-                                  "()Ljava/nio/ShortBuffer;");
-            AS_SHORT_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Int) {
-        auto id = AS_INT_BUFFER;
-
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asIntBuffer",
-                                  "()Ljava/nio/IntBuffer;");
-            AS_INT_BUFFER = id;
-        }
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Long) {
-        auto id = AS_LONG_BUFFER;
-
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asLongBuffer",
-                                  "()Ljava/nio/LongBuffer;");
-            AS_LONG_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Float) {
-
-        auto id = AS_FLOAT_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asFloatBuffer",
-                                  "()Ljava/nio/FloatBuffer;");
-            AS_FLOAT_BUFFER = id;
-        }
-
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else if (bufferCastType == BufferCastType::Double) {
-
-        auto id = AS_DOUBLE_BUFFER;
-        if (!id) {
-            id = jEnv.GetMethodID(directBufferClazz, "asDoubleBuffer",
-                                  "()Ljava/nio/DoubleBuffer;");
-            AS_DOUBLE_BUFFER = id;
-        }
-        buffer = jEnv.CallObjectMethodA(directBuffer, id, nullptr);
-    } else {
-        buffer = directBuffer;
-    }
-
-    buffer = jEnv.NewGlobalRef(buffer);
-
-    ObjectManager *objectManager = Runtime::GetRuntime(rt)->GetObjectManager();
-
-    int id = objectManager->GetOrCreateObjectId(buffer);
-    auto clazz = jEnv.GetObjectClass(buffer);
-
-    ObjectManager::MarkObject(rt, object);
-
-    objectManager->Link(object, id, clazz);
-
-    return objectManager->GetJavaObjectByJsObject(object);
+    return std::move(buffer);
 }
 
-jmethodID JsArgConverter::BYTE_ORDER_METHOD_ID = nullptr;
-jmethodID JsArgConverter::BYTE_ORDER_ENUM_ID = nullptr;
-jmethodID JsArgConverter::AS_SHORT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_LONG_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_FLOAT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_INT_BUFFER = nullptr;
-jmethodID JsArgConverter::AS_DOUBLE_BUFFER = nullptr;
+bool JsArgConverter::IsArrayBufferLike(JsRuntime &rt, const JsValue &object) {
+    return object.asObjectBorrowed(rt).isArrayBuffer(rt) || js_util::is_typedarray(rt, object) ||
+           js_util::is_dataview(rt, object);
+}
