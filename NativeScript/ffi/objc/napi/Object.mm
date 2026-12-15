@@ -737,9 +737,9 @@ napi_value ObjCBridgeState::getObject(napi_env env, id obj, ObjectOwnership owne
     return get_ref_value(env, findClass->second->constructor);
   }
 
-  auto mdFindClassByPointer = mdClassesByPointer.find((Class)obj);
-  if (mdFindClassByPointer != mdClassesByPointer.end()) {
-    auto bridgedClass = getClass(env, mdFindClassByPointer->second);
+  MDSectionOffset classObjectOffset = MD_SECTION_OFFSET_NULL;
+  if (findMetadataClassOffset((Class)obj, &classObjectOffset)) {
+    auto bridgedClass = getClass(env, classObjectOffset);
     return bridgedClass != nullptr ? get_ref_value(env, bridgedClass->constructor) : nullptr;
   }
 
