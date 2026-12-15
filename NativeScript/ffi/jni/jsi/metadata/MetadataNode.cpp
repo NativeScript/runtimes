@@ -15,6 +15,7 @@
 #include "File.h"
 #include "Runtime.h"
 #include "ArgConverter.h"
+#include "JsArgConverter.h"
 #include "FieldCallbackData.h"
 #include "MetadataBuilder.h"
 #include "ArgsWrapper.h"
@@ -59,6 +60,15 @@ JsValue Guarded(JsRuntime &rt, Fn &&fn) {
         NativeScriptException nsEx(std::string("Error: c++ exception!"));
         nsEx.ReThrowToJs(rt);
     }
+}
+
+constexpr size_t kManyMembers = 64;
+
+void MoveToDictionaryMode(JsRuntime &rt, JsObject &object) {
+    object.setProperty(rt, "__ns_dictionary_a", true);
+    object.setProperty(rt, "__ns_dictionary_b", true);
+    js_util::delete_property(rt, JsValue(rt, object), js_util::to_js_string(rt, "__ns_dictionary_a"));
+    js_util::delete_property(rt, JsValue(rt, object), js_util::to_js_string(rt, "__ns_dictionary_b"));
 }
 
 // Defines `name` on `object` as an accessor backed by the given host functions.
@@ -175,10 +185,9 @@ JsValue MetadataNode::CreateJSWrapper(JsRuntime &rt, ObjectManager *objectManage
         return CreateArrayWrapper(rt);
     }
 
-    JsValue obj = objectManager->GetEmptyObject();
+    JsObject plain(rt);
+    JsValue obj(rt, plain);
     JsValue ctorFunc = GetConstructorFunction(rt);
-    auto object = obj.asObjectBorrowed(rt);
-    object.setProperty(rt, "constructor", ctorFunc);
     js_util::setPrototypeOf(rt, obj, js_util::get_prototype(rt, ctorFunc));
     SetInstanceMetadata(rt, obj, this);
 
@@ -902,19 +911,18 @@ void MetadataNode::CreateTopLevelNamespaces(JsRuntime &rt) {
 }
 
 MetadataTreeNode *MetadataNode::GetOrCreateTreeNodeByName(const string &className) {
-    MetadataTreeNode *result = nullptr;
-
-    auto itFound = s_name2TreeNodeCache.find(className);
-
-    if (itFound != s_name2TreeNodeCache.end()) {
-        result = itFound->second;
-    } else {
-        result = s_metadataReader.GetOrCreateTreeNodeByName(className);
-
-        s_name2TreeNodeCache.emplace(className, result);
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto itFound = s_name2TreeNodeCache.find(className);
+        if (itFound != s_name2TreeNodeCache.end()) {
+            return itFound->second;
+        }
     }
 
-    return result;
+    MetadataTreeNode *created = s_metadataReader.GetOrCreateTreeNodeByName(className);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    return s_name2TreeNodeCache.emplace(className, created).first->second;
 }
 
 string MetadataNode::GetName() {
@@ -922,54 +930,53 @@ string MetadataNode::GetName() {
 }
 
 MetadataNode *MetadataNode::GetOrCreate(const string &className) {
-    MetadataNode *node = nullptr;
-
-    auto it = s_name2NodeCache.find(className);
-
-    if (it == s_name2NodeCache.end()) {
-        MetadataTreeNode *treeNode = GetOrCreateTreeNodeByName(className);
-
-        node = GetOrCreateInternal(treeNode);
-
-        s_name2NodeCache.emplace(className, node);
-    } else {
-        node = it->second;
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_name2NodeCache.find(className);
+        if (it != s_name2NodeCache.end()) {
+            return it->second;
+        }
     }
 
-    return node;
+    MetadataTreeNode *treeNode = GetOrCreateTreeNodeByName(className);
+
+    MetadataNode *node = GetOrCreateInternal(treeNode);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    return s_name2NodeCache.emplace(className, node).first->second;
 }
 
 MetadataNode *MetadataNode::GetOrCreateInternal(MetadataTreeNode *treeNode) {
-    MetadataNode *result = nullptr;
-
-    auto it = s_treeNode2NodeCache.find(treeNode);
-
-    if (it != s_treeNode2NodeCache.end()) {
-        result = it->second;
-    } else {
-            auto name = GetJniClassName(treeNode);
-            if (!name.empty()) {
-                auto it2 = s_name2NodeCache.find(name);
-                if ( it2 != s_name2NodeCache.end()) {
-                    result = it2->second;
-                }
-            }
-
-            if (!result) {
-                result = new MetadataNode(treeNode);
-                s_treeNode2NodeCache.emplace(treeNode, result);
-                if (!result->m_name.empty()) {
-                    s_name2NodeCache.emplace(result->m_name, result);
-                }
-            }
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_treeNode2NodeCache.find(treeNode);
+        if (it != s_treeNode2NodeCache.end()) {
+            return it->second;
+        }
     }
 
-    auto found = s_treeNode2NodeCache.find(treeNode);
-    if (found == s_treeNode2NodeCache.end()) {
-        s_treeNode2NodeCache.emplace(treeNode, result);
+    auto name = GetJniClassName(treeNode);
+    if (!name.empty()) {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_name2NodeCache.find(name);
+        if (it != s_name2NodeCache.end()) {
+            s_treeNode2NodeCache.emplace(treeNode, it->second);
+            return it->second;
+        }
     }
 
-    return result;
+    auto *created = new MetadataNode(treeNode);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    auto inserted = s_treeNode2NodeCache.emplace(treeNode, created);
+    if (!inserted.second) {
+        delete created;
+        return inserted.first->second;
+    }
+    if (!created->m_name.empty()) {
+        s_name2NodeCache.emplace(created->m_name, created);
+    }
+    return created;
 }
 
 MetadataEntry MetadataNode::GetChildMetadataForPackage(MetadataNode *node, const char *propName) {
@@ -1225,6 +1232,12 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
 
     robin_hood::unordered_map<std::string, MethodCallbackData *> collectedExtensionMethods;
 
+    robin_hood::unordered_flat_map<std::string_view, MethodCallbackData *> baseMethodsByName;
+    baseMethodsByName.reserve(baseInstanceMethodsCallbackData.size());
+    for (auto baseMethod: baseInstanceMethodsCallbackData) {
+        baseMethodsByName.emplace(baseMethod->candidates.front().name, baseMethod);
+    }
+
     auto prototype = constructor.getPropertyAsObject(rt, "prototype");
 
     // The napi tree also took a strong reference to the prototype here, for the
@@ -1295,13 +1308,9 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
             instanceMethodData.push_back(callbackData);
             instanceMethodsCallbackData.push_back(callbackData);
 
-            auto itFound = std::find_if(baseInstanceMethodsCallbackData.begin(),
-                                        baseInstanceMethodsCallbackData.end(),
-                                        [&methodName](MethodCallbackData *x) {
-                                            return x->candidates.front().name == methodName;
-                                        });
-            if (itFound != baseInstanceMethodsCallbackData.end()) {
-                callbackData->parent = *itFound;
+            auto itFound = baseMethodsByName.find(std::string_view(methodName));
+            if (itFound != baseMethodsByName.end()) {
+                callbackData->parent = itFound->second;
             }
 
             lastMethodName = methodName;
@@ -1402,7 +1411,7 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
         if (methodName != lastMethodName) {
             callbackData = new MethodCallbackData(this);
             cache->methodCallbackData.push_back(callbackData);
-            auto method = JsFunction::createFromHostFunction(
+            auto method = JsFunction::createFromHostConstructor(
                     rt, engine::PropNameID::forAscii(rt, methodName), 0,
                     [callbackData](JsRuntime &rt, const JsValue &thisVal, const JsValue *args,
                                    size_t argc) -> JsValue {
@@ -1438,20 +1447,40 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
     // get candidates from static fields metadata
     auto staticFieldCout = *reinterpret_cast<uint16_t *>(curPtr);
     curPtr += sizeof(uint16_t);
+    bool manyFields = staticFieldCout > kManyMembers;
+    if (manyFields) {
+        MoveToDictionaryMode(rt, constructor);
+    }
     for (auto i = 0; i < staticFieldCout; i++) {
         auto entry = MetadataReader::ReadStaticFieldEntry(&curPtr);
         auto &fieldName = entry.getName();
         auto fieldInfo = new FieldCallbackData(entry);
         fieldInfo->objectManager = objectManager;
-        DefineAccessor(rt, constructor, fieldName.c_str(),
-                       [fieldInfo](JsRuntime &rt, const JsValue &thisVal, const JsValue *,
-                                   size_t) -> JsValue {
-                           return FieldAccessorGetterCallback(rt, thisVal, fieldInfo);
-                       },
-                       [fieldInfo](JsRuntime &rt, const JsValue &thisVal, const JsValue *args,
-                                   size_t argc) -> JsValue {
-                           return FieldAccessorSetterCallback(rt, thisVal, args, argc, fieldInfo);
-                       });
+        if (manyFields && fieldInfo->metadata.getIsFinal()) {
+            DefineAccessor(rt, constructor, fieldName.c_str(),
+                           [fieldInfo](JsRuntime &rt, const JsValue &thisVal, const JsValue *,
+                                       size_t) -> JsValue {
+                               JsValue value = FieldAccessorGetterCallback(rt, thisVal, fieldInfo);
+                               if (thisVal.isObject()) {
+                                   js_util::define_property_value(
+                                           rt, thisVal.asObjectBorrowed(rt),
+                                           fieldInfo->metadata.getName().c_str(), value,
+                                           true, false, false);
+                               }
+                               return value;
+                           },
+                           nullptr);
+        } else {
+            DefineAccessor(rt, constructor, fieldName.c_str(),
+                           [fieldInfo](JsRuntime &rt, const JsValue &thisVal, const JsValue *,
+                                       size_t) -> JsValue {
+                               return FieldAccessorGetterCallback(rt, thisVal, fieldInfo);
+                           },
+                           [fieldInfo](JsRuntime &rt, const JsValue &thisVal, const JsValue *args,
+                                       size_t argc) -> JsValue {
+                               return FieldAccessorSetterCallback(rt, thisVal, args, argc, fieldInfo);
+                           });
+        }
         cache->fieldCallbackData.push_back(fieldInfo);
     }
 
@@ -2127,7 +2156,10 @@ JsValue MetadataNode::ExtendMethodCallback(JsRuntime &rt, const JsValue &thisVal
         extendFuncCtor.setProperty(rt, PRIVATE_TYPE_NAME,
                                    ArgConverter::convertToJsString(rt, fullExtendedName));
 
-        s_name2NodeCache.emplace(fullExtendedName, node);
+        {
+            std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+            s_name2NodeCache.emplace(fullExtendedName, node);
+        }
 
         auto cache = GetMetadataNodeCache(rt);
 
@@ -2196,6 +2228,56 @@ JsValue MetadataNode::SuperAccessorGetterCallback(JsRuntime &rt, const JsValue &
     });
 }
 
+static constexpr int kDirectSignatureUnsupported = -2;
+static constexpr int kDirectSignatureMismatch = -1;
+static constexpr int kDirectSignatureUnknown = 0;
+static constexpr int kDirectSignatureMatch = 1;
+
+static bool ResolveDirectParameterKinds(const std::string &signature, std::string &kinds) {
+    kinds.clear();
+    if (signature.empty() || signature[0] != '(') return false;
+    static const std::string stringType = "Ljava/lang/String;";
+    size_t index = 1;
+    while (index < signature.size() && signature[index] != ')') {
+        const char type = signature[index];
+        if (type == 'L') {
+            if (signature.compare(index, stringType.size(), stringType) != 0) return false;
+            kinds.push_back('T');
+            index += stringType.size();
+        } else if (type == 'Z' || type == 'B' || type == 'C' || type == 'S' || type == 'I' ||
+                   type == 'J' || type == 'F' || type == 'D') {
+            kinds.push_back(type);
+            index++;
+        } else {
+            return false;
+        }
+    }
+    return index < signature.size();
+}
+
+int MetadataNode::MatchDirectSignature(MethodCallbackData *data, const JsValue *args, size_t argc) {
+    if (data->cachedIsDirectSignature < 0) {
+        data->cachedIsDirectSignature =
+                ResolveDirectParameterKinds(data->candidates.front().getSig(), data->directParameterKinds) ? 1 : 0;
+    }
+    if (data->cachedIsDirectSignature == 0 || data->directParameterKinds.size() != argc) {
+        return kDirectSignatureUnsupported;
+    }
+    bool hasUnknownArgument = false;
+    for (size_t i = 0; i < argc; i++) {
+        const JsValue &arg = args[i];
+        if (arg.isObject()) return kDirectSignatureUnsupported;
+        if (arg.isNull() || arg.isUndefined() || arg.isBigInt() || arg.isSymbol()) {
+            hasUnknownArgument = true;
+            continue;
+        }
+        const char kind = data->directParameterKinds[i];
+        const bool compatible = kind == 'T' ? arg.isString() : kind == 'Z' ? arg.isBool() : arg.isNumber();
+        if (!compatible) return kDirectSignatureMismatch;
+    }
+    return hasUnknownArgument ? kDirectSignatureUnknown : kDirectSignatureMatch;
+}
+
 JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
                                      const JsValue *args, size_t argc,
                                      MethodCallbackData *initialCallbackData) {
@@ -2212,6 +2294,7 @@ JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
 
         // Fast path for the overwhelmingly common single-overload, non-extension
         // method with no parent chain: skip the candidate-search loop entirely.
+        bool singleCandidate = false;
         if (callbackData->parent == nullptr &&
             callbackData->candidates.size() == 1 &&
             !first.isExtensionFunction &&
@@ -2220,6 +2303,7 @@ JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
             selectedCallbackData = callbackData;
             arityCandidates.push_back(&first);
             entry = &first;
+            singleCandidate = true;
         }
 
         while ((callbackData != nullptr) && (entry == nullptr)) {
@@ -2269,6 +2353,17 @@ JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
         if (initialCallbackData->objectManager == nullptr) {
             initialCallbackData->objectManager =
                     Runtime::GetRuntime(rt)->GetObjectManager();
+        }
+
+        if (singleCandidate) {
+            const int match = MatchDirectSignature(initialCallbackData, args, argc);
+            if (match != kDirectSignatureUnsupported) {
+                return CallbackHandlers::CallJavaMethod(rt, thisVal, *className, methodName,
+                                                        match == kDirectSignatureMismatch ? nullptr : entry,
+                                                        isFromInterface, first.isStatic, false, args, argc,
+                                                        initialCallbackData->objectManager,
+                                                        match == kDirectSignatureMatch);
+            }
         }
 
         size_t metadataMatches = 0;
@@ -2374,6 +2469,10 @@ JsValue MetadataNode::MethodCallback(JsRuntime &rt, const JsValue &thisVal,
                     } else {
                         if (!args[i].isObject()) return kMetadataMismatch;
                         if (MetadataNode::GetNullNode(rt, args[i]) != nullptr) return kMetadataMismatch;
+                        if (parameterType[0] == '[' && JsArgConverter::IsArrayBufferLike(rt, args[i])) {
+                            hasUnknownArgument = true;
+                            continue;
+                        }
                         auto actualObject = initialCallbackData->objectManager->GetJavaObjectByJsObject(args[i]);
                         if (actualObject.IsNull()) {
                             // JS array for an array parameter, or a JS value
@@ -2650,6 +2749,7 @@ MetadataReader MetadataNode::s_metadataReader;
 robin_hood::unordered_map<std::string, MetadataNode *> MetadataNode::s_name2NodeCache;
 robin_hood::unordered_map<std::string, MetadataTreeNode *> MetadataNode::s_name2TreeNodeCache;
 robin_hood::unordered_map<MetadataTreeNode *, MetadataNode *> MetadataNode::s_treeNode2NodeCache;
+std::mutex MetadataNode::s_nodeCacheMutex;
 tns::ConcurrentMap<const void *, MetadataNode::MetadataNodeCache *> MetadataNode::s_metadata_node_cache;
 robin_hood::unordered_map<const void *, JsValue> MetadataNode::s_arrayObjects;
 

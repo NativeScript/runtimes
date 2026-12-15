@@ -40,18 +40,40 @@ namespace tns {
 
         int GetOrCreateObjectId(jobject object);
 
+        jlong GetOrCreateObjectIdAndClass(jobject object);
+
+        static jint IdOf(jlong packed) {
+            return static_cast<jint>(packed);
+        }
+
+        static jint ClassIndexOf(jlong packed) {
+            return static_cast<jint>((packed >> 32) & 0x7fffffff);
+        }
+
+        JsValue GetOrCreateJSWrapper(jobject object);
+
+        JsValue CreateJSWrapper(jint javaObjectID, jint classIndex, jobject instance);
+
         JsValue GetJsObjectByJavaObject(int javaObjectID);
 
         JsValue CreateJSWrapper(jint javaObjectID, const std::string &typeName);
 
         JsValue CreateJSWrapper(jint javaObjectID, const std::string &typeName, jobject instance);
 
+        JsValue CreateJSWrapper(jint javaObjectID, MetadataNode *node, jclass clazz);
+
         JsValue GetOrCreateProxy(jint javaObjectID, const JsValue &instance);
 
         JsValue GetOrCreateProxyWeak(jint javaObjectID, const JsValue &instance);
 
         void Link(const JsValue &object, uint32_t javaObjectID, jclass clazz,
-                  MetadataNode *node = nullptr);
+                  MetadataNode *node = nullptr, bool strongRef = true);
+
+        void LinkBuffer(const JsValue &object, jobject buffer, jclass clazz);
+
+        bool ReleaseIfCollected(int javaObjectID);
+
+        static constexpr int64_t kWrapperExternalCost = 1024;
 
         // Returns the class metadata stored on the per-instance JSInstanceInfo
         // (host proxy's, or the raw instance's native state). Used by
@@ -97,13 +119,26 @@ namespace tns {
         // It derives from engine::HostObject because that is what the native
         // state slot stores; it overrides none of the traps and is never exposed
         // to JS as an object of its own.
+        // Lets a weakly held wrapper's native state reach its manager. The engine
+        // destroys native state on its own schedule, possibly after the manager is
+        // gone, so OnDisposeRuntime clears the token.
+        struct OwnerToken {
+            ObjectManager *manager = nullptr;
+            JsRuntime *runtime = nullptr;
+        };
+
         struct JSInstanceInfo : public engine::HostObject {
         public:
             JSInstanceInfo(uint32_t javaObjectID, jclass claz)
                     : JavaObjectID(javaObjectID), ObjectClazz(claz) {
             }
 
+            // For a weakly held wrapper this runs when the engine collects it, and
+            // queues the release of the Java side.
+            ~JSInstanceInfo() override;
+
             uint32_t JavaObjectID;
+            std::shared_ptr<OwnerToken> owner;
             jclass ObjectClazz;
             // Cached super-call flag (-1 = unresolved, 0 = false, 1 = true).
             int8_t isSuper = -1;
@@ -197,6 +232,25 @@ namespace tns {
 
         JsValue CreateJSWrapperHelper(jint javaObjectID, const std::string &typeName, jclass clazz);
 
+        struct ClassInfo {
+            MetadataNode *node = nullptr;
+            jclass clazz = nullptr;
+        };
+
+        ClassInfo ResolveClassInfo(jint classIndex, jobject instance);
+
+        void EnsureInstanceStrong(int javaObjectID);
+
+        void ReleaseCollectedWrapper(int javaObjectID);
+
+        void MarkInstanceWeak(int javaObjectID);
+
+        void FlushWeakIds();
+
+        static void FlushWeakIdsCallback(JsRuntime &rt, void *data, void *hint);
+
+        static void WrapperPostFinalizer(JsRuntime &rt, void *data, void *hint);
+
         jweak GetJavaObjectByID(uint32_t javaObjectID);
 
         jobject GetJavaObjectByIDImpl(uint32_t javaObjectID);
@@ -214,9 +268,23 @@ namespace tns {
         // The napi tree stored a weak napi_ref for proxies and a strong one for
         // instances; those map onto engine::WeakObject and an owned Value.
         robin_hood::unordered_map<int, engine::WeakObject> m_idToProxy;
-        robin_hood::unordered_map<int, JsValue> m_idToObject;
+        // Strong for JS-constructed instances, weak for wrappers of Java-returned objects.
+        struct WrapperHandle {
+            JsValue strong;
+            engine::WeakObject weak;
+            bool isStrong = false;
+        };
+
+        JsValue LockWrapper(const WrapperHandle &handle);
+
+        robin_hood::unordered_map<int, WrapperHandle> m_idToObject;
+        std::shared_ptr<OwnerToken> m_ownerToken;
         robin_hood::unordered_set<int> m_weakObjectIds;
         robin_hood::unordered_set<int> m_markedAsWeakIds;
+        robin_hood::unordered_set<int> m_pendingWeakIds;
+
+        std::vector<ClassInfo> m_classInfos;
+        bool m_flushPosted = false;
 
         // Every live host-object proxy. The engine owns the proxies, so without
         // this the only thing that ever destroys them is the engine's own
@@ -247,11 +315,13 @@ namespace tns {
 
         jmethodID GET_OR_CREATE_JAVA_OBJECT_ID_METHOD_ID;
 
-        jmethodID MAKE_INSTANCE_WEAK_BATCH_METHOD_ID;
+        jmethodID GET_OR_CREATE_JAVA_OBJECT_ID_AND_CLASS_METHOD_ID;
 
-        jmethodID MAKE_INSTANCE_WEAK_METHOD_ID;
+        jmethodID MAKE_INSTANCES_WEAK_METHOD_ID;
 
         jmethodID MAKE_INSTANCE_STRONG_METHOD_ID;
+
+        jmethodID RELEASE_IF_COLLECTED_METHOD_ID;
 
         JsFunction m_jsObjectCtor;
     };

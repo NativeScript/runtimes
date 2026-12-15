@@ -222,25 +222,7 @@ bool JsArgToArrayConverter::ConvertArg(JsRuntime &rt, const JsValue &arg, int in
                 break;
 
             case CastType::None: {
-                obj = objectManager->GetJavaObjectByJsObject(jsObj);
-
-                if (obj.IsNull()) {
-                    bool isArrayBuffer = jsObj.asObjectBorrowed(rt).isArrayBuffer(rt);
-                    bool isTypedArray = false;
-                    bool isDataView = false;
-
-                    if (!isArrayBuffer) {
-                        isTypedArray = js_util::is_typedarray(rt, jsObj);
-                        if (!isTypedArray) {
-                            isDataView = js_util::is_dataview(rt, jsObj);
-                        }
-                    }
-
-                    if (isArrayBuffer || isDataView || isTypedArray) {
-                        obj = JsArgConverter::GetByteBuffer(rt, jsObj, isArrayBuffer, isTypedArray,
-                                                            isDataView);
-                    }
-                }
+                obj = JsArgConverter::GetOrLinkJavaObject(rt, jsObj, objectManager);
 
                 if (!isHostObject) {
                     MetadataNode *node = MetadataNode::GetNullNode(rt, jsObj);

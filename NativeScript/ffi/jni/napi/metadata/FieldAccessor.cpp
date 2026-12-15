@@ -97,11 +97,7 @@ FieldAccessor::GetJavaField(napi_env env, napi_value target, FieldCallbackData *
                     result = jEnv.GetCharField(targetJavaObject, fieldId);
                 }
 
-                JniLocalRef str(jEnv.NewString(&result, 1));
-                jboolean bol = true;
-                const char *resP = jEnv.GetStringUTFChars(str, &bol);
-                fieldResult = ArgConverter::convertToJsString(env, resP, 1);
-                jEnv.ReleaseStringUTFChars(str, resP);
+                fieldResult = ArgConverter::convertToJsString(env, &result, 1);
                 break;
             }
             case 'S': { // short
@@ -186,15 +182,7 @@ FieldAccessor::GetJavaField(napi_env env, napi_value target, FieldCallbackData *
             if (isString) {
                 fieldResult = ArgConverter::jstringToJsString(env, (jstring) result);
             } else {
-                int javaObjectID = objectManager->GetOrCreateObjectId(result);
-                auto objectResult = objectManager->GetJsObjectByJavaObject(javaObjectID);
-
-                if (napi_util::is_null_or_undefined(env, objectResult)) {
-                    objectResult = objectManager->CreateJSWrapper(javaObjectID, fieldTypeName,
-                                                                  result);
-                }
-
-                fieldResult = objectResult;
+                fieldResult = objectManager->GetOrCreateJSWrapper(result);
             }
             jEnv.DeleteLocalRef(result);
         } else {

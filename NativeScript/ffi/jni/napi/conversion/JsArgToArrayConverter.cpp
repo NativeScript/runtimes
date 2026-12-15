@@ -262,33 +262,7 @@ bool JsArgToArrayConverter::ConvertArg(napi_env env, napi_value arg, int index) 
 
             case CastType::None:
 
-                obj = objectManager->GetJavaObjectByJsObject(jsObj);
-
-                if (obj.IsNull()) {
-                    bool isArrayBuffer = false;
-                    bool isDataView = false;
-                    bool isTypedArray = false;
-
-                    NAPI_GUARD(napi_is_arraybuffer(env, jsObj, &isArrayBuffer)) {
-                        return false;
-                    }
-                    if (!isArrayBuffer) {
-                        NAPI_GUARD(napi_is_typedarray(env, jsObj, &isTypedArray)) {
-                            return false;
-                        }
-                        if (!isTypedArray) {
-                            NAPI_GUARD(napi_is_dataview(env, jsObj, &isDataView)) {
-                                return false;
-                            }
-                        }
-                    }
-
-                    if (isArrayBuffer || isDataView || isTypedArray) {
-                        obj = JsArgConverter::GetByteBuffer(env, jsObj, isArrayBuffer, isTypedArray,
-                                                            isDataView);
-                    }
-                }
-
+                obj = JsArgConverter::GetOrLinkJavaObject(env, jsObj, objectManager);
 
 #ifdef USE_HOST_OBJECT
                 if (!data) {
