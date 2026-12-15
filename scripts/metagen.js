@@ -65,6 +65,34 @@ function getSDKPath(platform) {
   return output.stdout.trim();
 }
 
+// A generator built for another architecture can exist locally but fail to
+// load, e.g. an x86_64 build when the toolchain's libclang.dylib is arm64-only.
+// dyld aborts such a binary at launch, so probe each candidate before using it.
+async function pickRunnableGenerator(candidates) {
+  const tried = [];
+  for (const exec of [...new Set(candidates)]) {
+    try {
+      await fsp.access(exec);
+    } catch {
+      continue;
+    }
+    const probe = spawnSync(exec, ["--version"], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+    if (!probe.error && !probe.signal) {
+      if (tried.length > 0) {
+        console.warn(`Skipping unrunnable metadata generator(s): ${tried.join(", ")}`);
+      }
+      return exec;
+    }
+    const reason = probe.error?.message ?? (probe.stderr || "").split("\n")[0];
+    tried.push(`${exec} (${reason || probe.signal})`);
+  }
+  throw new Error(
+    tried.length > 0
+      ? `No runnable metadata generator: ${tried.join(", ")}`
+      : `No metadata generator found; tried ${candidates.join(", ")}`,
+  );
+}
+
 const sdkVersionCache = new Map();
 
 function getSDKVersion(platform) {
@@ -392,13 +420,7 @@ async function main() {
       "objc-metadata-generator",
     );
 
-    let exec;
-    try {
-      await fsp.access(preferredExec);
-      exec = preferredExec;
-    } catch {
-      exec = fallbackExec;
-    }
+    const exec = await pickRunnableGenerator([preferredExec, fallbackExec]);
 
     const args = [
       `types=${typesDir}`,
