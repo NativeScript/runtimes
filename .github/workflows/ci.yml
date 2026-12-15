@@ -125,7 +125,9 @@ jobs:
 
   performance:
     name: Performance (${{ matrix.engine }})
-    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    # Disabled: on shared GitHub runners these nanosecond micro-benchmarks vary more between runs
+    # than the changes they measure, so the job fails on noise. Measure on a device instead.
+    if: false
     runs-on: macos-26
     strategy:
       fail-fast: false
