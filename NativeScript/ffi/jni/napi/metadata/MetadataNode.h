@@ -1,6 +1,7 @@
 #ifndef METADATA_NODE_H
 #define METADATA_NODE_H
 
+#include <mutex>
 #include <string>
 #include "MetadataTreeNode.h"
 #include "MetadataEntry.h"
@@ -109,6 +110,8 @@ private:
 
     explicit MetadataNode(MetadataTreeNode *treeNode);
 
+    static int MatchDirectSignature(napi_env env, MethodCallbackData *data, size_t argc, napi_value *argv);
+
     void SetMissingBaseMethods(
             napi_env env, const std::vector<MetadataTreeNode *> &skippedBaseTypes,
             const std::vector<MethodCallbackData *> &instanceMethodData,
@@ -171,6 +174,8 @@ private:
     static bool IsInstanceReceiver(napi_env env, napi_value jsThis, napi_ref prototypeRef);
 
     static napi_value FieldAccessorGetterCallback(napi_env env, napi_callback_info info);
+
+    static napi_value FinalStaticFieldGetterCallback(napi_env env, napi_callback_info info);
 
     static napi_value FieldAccessorSetterCallback(napi_env env, napi_callback_info info);
 
@@ -248,6 +253,8 @@ private:
     static robin_hood::unordered_map<std::string, MetadataNode *> s_name2NodeCache;
     static robin_hood::unordered_map<std::string, MetadataTreeNode *> s_name2TreeNodeCache;
     static robin_hood::unordered_map<MetadataTreeNode *, MetadataNode *> s_treeNode2NodeCache;
+    // Guards the three caches above. Held only for map access, never across the metadata reader.
+    static std::mutex s_nodeCacheMutex;
     static tns::ConcurrentMap<napi_env, MetadataNodeCache *> s_metadata_node_cache;
     static robin_hood::unordered_map<napi_env, napi_ref> s_arrayObjects;
 
@@ -282,6 +289,8 @@ private:
         // (-1 = not yet computed, 0 = false, 1 = true).
         int8_t cachedIsFromInterface = -1;
         int8_t cachedIsValueOf = -1;
+        int8_t cachedIsDirectSignature = -1;
+        std::string directParameterKinds;
         // Cached per-env ObjectManager (this data is created per env, so the
         // pointer's lifetime matches it — no staleness across envs).
         tns::ObjectManager *objectManager = nullptr;

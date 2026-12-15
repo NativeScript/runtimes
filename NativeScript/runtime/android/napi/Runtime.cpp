@@ -10,11 +10,10 @@
 #include <dlfcn.h>
 #include "zipconf.h"
 #include "NativeScriptException.h"
-#include <sys/system_properties.h>
 #include "File.h"
 #include <android/log.h>
 #include "Version.h"
-#include "SIGHandler.h"
+#include "CrashBreadcrumbs.h"
 #include "ArgConverter.h"
 #include "NativeScriptAssert.h"
 #include "CallbackHandlers.h"
@@ -112,25 +111,7 @@ void Runtime::Init(JavaVM *vm) {
         NativeScriptException::Init();
     }
 
-    // handle SIGABRT/SIGSEGV only on API level > 20 as the handling is not so efficient in older versions
-    if (m_androidVersion > 20) {
-        struct sigaction action = {};
-        sigemptyset(&action.sa_mask);
-        action.sa_flags = 0;
-        action.sa_handler = SIGHandler;
-        sigaction(SIGABRT, &action, NULL);
-#ifndef __JSC__
-        // JavaScriptCore installs and relies on its OWN SIGSEGV handler for normal,
-        // non-fatal operation (concurrent GC / JIT). Overwriting it with a handler
-        // that unconditionally throws a C++ exception hijacks those legitimate
-        // faults and manufactures a crash — reliably reproduced under multithreaded
-        // JNI access (testConcurrentAccess). No active test relies on converting a
-        // SIGSEGV to a JS exception (the only such spec is disabled via xit), so on
-        // JSC we leave SIGSEGV to the engine. SIGABRT (which JSC does not use) is
-        // still converted. On every other engine both are converted as before.
-        sigaction(SIGSEGV, &action, NULL);
-#endif
-    }
+    CrashBreadcrumbs::Install();
 
     // Log uncaught native exceptions before aborting.
     std::set_terminate(LogAndAbortUncaught);
@@ -214,12 +195,16 @@ napi_value Runtime::GlobalAccessorCallback(napi_env env, napi_callback_info  inf
 void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
                    bool verboseLoggingEnabled, bool isDebuggable, jstring packageName,
                    jobjectArray args, jstring callingDir, int maxLogcatObjectSize, bool forceLog) {
+    JEnv::PinThreadEnv(_env);
 
     LogEnabled = verboseLoggingEnabled;
     auto filesRoot = ArgConverter::jstringToString(filesPath);
     auto nativeLibDirStr = ArgConverter::jstringToString(nativeLibsDir);
     auto packageNameStr = ArgConverter::jstringToString(packageName);
     auto callingDirStr = ArgConverter::jstringToString(callingDir);
+
+    CrashBreadcrumbs::OpenStore(filesRoot);
+    CrashBreadcrumbs::RegisterRuntime(m_id);
 
     Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
 
@@ -445,19 +430,6 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     DEBUG_WRITE("%s", "NativeScript Runtime Loaded!");
 }
 
-int Runtime::GetAndroidVersion() {
-    char sdkVersion[PROP_VALUE_MAX];
-    __system_property_get("ro.build.version.sdk", sdkVersion);
-
-    std::stringstream strValue;
-    strValue << sdkVersion;
-
-    unsigned int intValue;
-    strValue >> intValue;
-
-    return intValue;
-}
-
 ObjectManager *Runtime::GetObjectManager(napi_env env) {
     return GetRuntime(env)->GetObjectManager();
 }
@@ -508,6 +480,8 @@ void Runtime::DestroyRuntime() {
         return;
     }
     is_destroying = true;
+    JEnv::UnpinThreadEnv();
+    CrashBreadcrumbs::UnregisterRuntime(m_id);
     delete m_loopTimer;
     m_loopTimer = nullptr;
     napi_status status;
@@ -539,6 +513,7 @@ void Runtime::DestroyRuntime() {
     Runtime::thread_id_to_rt_cache.Remove(this->my_thread_id);
     id_to_runtime_cache.Remove(m_id);
     env_to_runtime_cache.Remove(env);
+    NativeScriptException::ReleaseTransferred(env);
     js_free_napi_env(env);
 
 #ifndef __V8__
@@ -556,7 +531,10 @@ bool Runtime::NotifyGC(JNIEnv *jEnv, jobject obj, jintArray object_ids) {
 
 void Runtime::AdjustAmountOfExternalAllocatedMemory() {
     JEnv jEnv;
-    int64_t usedMemory = jEnv.CallLongMethod(m_runtime, GET_USED_MEMORY_METHOD_ID);
+    AdjustAmountOfExternalAllocatedMemory(jEnv.CallLongMethod(m_runtime, GET_USED_MEMORY_METHOD_ID));
+}
+
+void Runtime::AdjustAmountOfExternalAllocatedMemory(int64_t usedMemory) {
     int64_t changeInBytes = usedMemory - m_lastUsedMemory;
     int64_t externalMemory = 0;
 
@@ -684,9 +662,24 @@ int Runtime::GetReader() {
     return m_mainLooper_fd[0];
 }
 
+const JSMethodCache::MethodName &JSMethodCache::getMethodName(jstring javaName, int id) {
+    if (static_cast<size_t>(id) >= methodNames.size()) {
+        methodNames.resize(id + 1);
+    }
+    auto &entry = methodNames[id];
+    if (entry == nullptr) {
+        entry = std::make_unique<MethodName>();
+        entry->id = id;
+        entry->name = ArgConverter::jstringToString(javaName);
+        auto env = rt->GetNapiEnv();
+        entry->value = napi_util::make_ref(env, ArgConverter::convertToJsString(env, entry->name), 1);
+    }
+    return *entry;
+}
+
 jobject
 Runtime::CallJSMethodNative(JNIEnv *_jEnv, jobject obj, jint javaObjectID, jclass claz, jstring methodName,
-                            jint retType, jboolean isConstructor, jobjectArray packagedArgs) {
+                            jint methodNameId, jint retType, jboolean isConstructor, const JavaCallArgs &args) {
     JEnv jEnv(_jEnv);
 
     DEBUG_WRITE("CallJSMethodNative called javaObjectID=%d", javaObjectID);
@@ -700,11 +693,11 @@ Runtime::CallJSMethodNative(JNIEnv *_jEnv, jobject obj, jint javaObjectID, jclas
         throw NativeScriptException(ss.str());
     }
 
-    string method_name = ArgConverter::jstringToString(methodName);
+    auto &method = js_method_cache->getMethodName(methodName, methodNameId);
 
-    DEBUG_WRITE("CallJSMethodNative called jsObject %s", method_name.c_str());
+    DEBUG_WRITE("CallJSMethodNative called jsObject %s", method.name.c_str());
 
-    auto jsResult = CallbackHandlers::CallJSMethod(env, jEnv, jsObject, claz,method_name, javaObjectID,packagedArgs);
+    auto jsResult = CallbackHandlers::CallJSMethod(env, jEnv, jsObject, claz, method, javaObjectID, args);
 
     if (napi_util::is_null_or_undefined(env, jsResult)) return nullptr;
 
@@ -864,7 +857,6 @@ jmethodID Runtime::GET_USED_MEMORY_METHOD_ID = nullptr;
 tns::ConcurrentMap<int, Runtime *> Runtime::id_to_runtime_cache;
 tns::ConcurrentMap<napi_env, Runtime *> Runtime::env_to_runtime_cache;
 bool Runtime::s_mainThreadInitialized = false;
-int Runtime::m_androidVersion = Runtime::GetAndroidVersion();
 ALooper *Runtime::m_mainLooper = nullptr;
 tns::ConcurrentMap<std::thread::id, Runtime*> Runtime::thread_id_to_rt_cache;
 

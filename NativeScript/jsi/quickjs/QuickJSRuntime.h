@@ -576,6 +576,8 @@ class Value {
   // scope-rooted, so unlike V8 this still needs owning storage -- but it does
   // not need a second reference.
   static Value createStringFromUtf8(Runtime& runtime, const char* data, size_t length);
+  static Value createStringFromUtf16(Runtime& runtime, const char16_t* data, size_t length);
+  size_t copyUtf16(Runtime& runtime, char16_t* buffer, size_t capacity) const;
 
   JSValue local(Runtime& runtime) const {
     switch (kind_) {
@@ -1136,6 +1138,20 @@ class Array : public Object {
     return length.isNumber() ? static_cast<size_t>(std::max<double>(0, length.getNumber())) : 0;
   }
   // See Object::getPropertyBorrowed.
+  // Copies the leading numeric elements into `out`. Returns false when an element is not a
+  // number, and the caller falls back to per-element reads.
+  bool copyNumbers(Runtime& runtime, double* out, size_t capacity, size_t* length) const {
+    size_t count = size(runtime);
+    if (count > capacity) count = capacity;
+    for (size_t i = 0; i < count; i++) {
+      Value element = getValueAtIndexBorrowed(runtime, i);
+      if (!element.isNumber()) return false;
+      out[i] = element.getNumber();
+    }
+    *length = count;
+    return true;
+  }
+
   Value getValueAtIndexBorrowed(Runtime& runtime, size_t index) const {
     return getValueAtIndex(runtime, index);
   }

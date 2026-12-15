@@ -8,9 +8,9 @@
 namespace tns {
     class JEnv {
     public:
-        JEnv();
+        JEnv() : m_env(CachedOrSlowEnv()) {}
 
-        JEnv(JNIEnv *jniEnv);
+        JEnv(JNIEnv *jniEnv) : m_env(jniEnv != nullptr ? jniEnv : JEnv().m_env) {}
 
         // Wrap an already-obtained JNIEnv* WITHOUT re-querying the JavaVM
         // (no GetEnv). Use only when the pointer is known to belong to the
@@ -18,7 +18,7 @@ namespace tns {
         enum class Adopt { Trusted };
         JEnv(JNIEnv *jniEnv, Adopt) : m_env(jniEnv) {}
 
-        ~JEnv();
+        ~JEnv() = default;
 
         operator JNIEnv *() const;
 
@@ -447,10 +447,54 @@ namespace tns {
 
         static void Init(JavaVM *jvm);
 
+        static void PinThreadEnv(JNIEnv *env);
+
+        static void UnpinThreadEnv();
+
     private:
+        struct ThreadEnv {
+            JNIEnv *env = nullptr;
+            bool pinned = false;
+        };
+
+    public:
+        class EntryScope {
+        public:
+            explicit EntryScope(JNIEnv *env) : m_thread(s_thread), m_active(!m_thread.pinned), m_previous(m_thread.env) {
+                if (m_active) {
+                    m_thread.env = env;
+                }
+            }
+
+            ~EntryScope() {
+                if (m_active && !m_thread.pinned) {
+                    m_thread.env = m_previous;
+                }
+            }
+
+            EntryScope(const EntryScope &) = delete;
+
+            EntryScope &operator=(const EntryScope &) = delete;
+
+        private:
+            ThreadEnv &m_thread;
+            bool m_active;
+            JNIEnv *m_previous;
+        };
+
+    private:
+        static JNIEnv *GetEnvSlow();
+
+        static JNIEnv *CachedOrSlowEnv() {
+            JNIEnv *env = s_thread.env;
+            return env != nullptr ? env : GetEnvSlow();
+        }
+
         void CheckForJavaException();
 
         JNIEnv *m_env;
+
+        static thread_local ThreadEnv s_thread;
 
         static JavaVM *s_jvm;
 
