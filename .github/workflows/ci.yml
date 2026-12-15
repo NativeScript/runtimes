@@ -125,9 +125,9 @@ jobs:
 
   performance:
     name: Performance (${{ matrix.engine }})
-    # Shared runners are too noisy for these micro-benchmarks to gate every pull request; run them
-    # only on pull requests labelled `perf`.
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'perf')
+    # Disabled: on shared GitHub runners these nanosecond micro-benchmarks vary more between runs
+    # than the changes they measure, so the job fails on noise. Measure on a device instead.
+    if: false
     runs-on: macos-26
     strategy:
       fail-fast: false
