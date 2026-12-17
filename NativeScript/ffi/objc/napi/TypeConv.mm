@@ -1292,9 +1292,9 @@ class PointerTypeConv : public TypeConv {
 
     auto bridgeState = ObjCBridgeState::InstanceData(env);
     if (bridgeState != nullptr) {
-      auto classIt = bridgeState->mdClassesByPointer.find((Class)raw);
-      if (classIt != bridgeState->mdClassesByPointer.end()) {
-        auto cls = bridgeState->getClass(env, classIt->second);
+      MDSectionOffset classOffset = MD_SECTION_OFFSET_NULL;
+      if (bridgeState->findMetadataClassOffset((Class)raw, &classOffset)) {
+        auto cls = bridgeState->getClass(env, classOffset);
         if (cls != nullptr) {
           return get_ref_value(env, cls->constructor);
         }
