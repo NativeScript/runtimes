@@ -17,4 +17,6 @@
 
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
+- Node-API: members of protocols a class adopts only at runtime (in a class extension, a category, or on a private class) are available on its instances, as on the V8 bridge.
+- Node-API: reading a struct field that holds a null pointer returns `null` instead of throwing.
 - Hermes: bridge objects stay in the runtime that created them and the bridge survives that runtime's teardown.

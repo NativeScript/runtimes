@@ -29,6 +29,20 @@ describe(module.id, function () {
         expect(sum).toBe(7);
     });
 
+    it("resolves protocol methods on an instance of a class that has no metadata at all", function () {
+        var obj = TNSProtocolOnlyMembersFactory.createPrivateImplementor();
+
+        var seen;
+        obj.invokeBlockCallback(function (value) {
+            seen = value;
+        });
+        expect(seen).toBe(42);
+        expect(obj.invokeBlockCallbackReturningSum(function (a, b) {
+            return a + b;
+        })).toBe(7);
+        expect(obj instanceof NSObject).toBe(true);
+    });
+
     it("still resolves the same protocol methods via the ordinary class-hierarchy path when conformance IS declared on the interface", function () {
         var obj = TNSProtocolOnlyMembersFactory.createImplementorWithDeclaredConformance();
 
