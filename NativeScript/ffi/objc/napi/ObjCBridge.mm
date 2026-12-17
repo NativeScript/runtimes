@@ -939,6 +939,11 @@ ObjCBridgeState::~ObjCBridgeState() {
   }
   constructorsByPointer.clear();
 
+  for (auto& pair : runtimeProtocolPrototypes) {
+    deleteRef(pair.second);
+  }
+  runtimeProtocolPrototypes.clear();
+
   for (auto& pair : pointerCache) {
     deleteRef(pair.second.ref);
   }
