@@ -58,6 +58,12 @@ inline NativeApiResolvedSelectorGroupCall resolveNativeApiSelectorGroupCall(
     }
   }
   if (result.receiver == nil) {
+    auto host = data.receiverIsClass ? nullptr : resolveReceiverHost();
+    if (host != nullptr && host->released()) {
+      throw JSError(runtime,
+                    "There was no native counterpart to the JavaScript object. Native API was "
+                    "called with a likely plain object.");
+    }
     throw JSError(runtime,
                   "Objective-C selector requires a native receiver.");
   }

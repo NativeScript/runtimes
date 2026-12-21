@@ -752,19 +752,31 @@ describe(module.id, function () {
                 return;
             }
 
+            var pings = 0;
             var P = TNSAllocLog.extend({
-                description: function () {
-                    return "released-derived";
+                ping: function () {
+                    pings++;
                 }
+            }, {
+                exposedMethods: { ping: { returns: interop.types.void, params: [] } }
             });
 
-            var p = P.alloc().init();
             var holder = NSMutableArray.alloc().init();
-            holder.addObject(p);
-            __releaseNativeCounterpart(p);
+            (function () {
+                var p = P.alloc().init();
+                holder.addObject(p);
+                __releaseNativeCounterpart(p);
+            }());
+            gc();
 
             expect(TNSGetOutput()).toBe("TNSAllocLog init");
-            expect(holder.description).toContain("released-derived");
+            holder.makeObjectsPerformSelector("ping");
+            expect(pings).toBe(1);
+            var again = holder.objectAtIndex(0);
+            expect(again instanceof P).toBe(true);
+            holder.removeAllObjects();
+            __releaseNativeCounterpart(again);
+            expect(TNSGetOutput()).toBe("TNSAllocLog initTNSAllocLog dealloc");
         });
 
         // it("sets object to nil", function () {

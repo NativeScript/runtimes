@@ -987,6 +987,7 @@ class ObjCBridgeState {
   napi_ref referenceClass = nullptr;
   napi_ref functionReferenceClass = nullptr;
   napi_ref createNativeProxy = nullptr;
+  napi_ref proxyTargetSymbol = nullptr;
   napi_ref createFastEnumeratorIterator = nullptr;
   napi_ref transferOwnershipToNative = nullptr;
 #if defined(TARGET_ENGINE_HERMES)

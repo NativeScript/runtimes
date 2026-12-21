@@ -92,6 +92,30 @@ class NativeApiHostObject final : public HostObject {
           });
     }
 #endif
+    if (property == "__releaseNativeCounterpart") {
+      return Function::createFromHostFunction(
+          runtime, PropNameID::forAscii(runtime, "__releaseNativeCounterpart"), 1,
+          [](Runtime& runtime, const Value&, const Value* args, size_t count) -> Value {
+            if (count != 1) {
+              throw JSError(runtime, "Actual arguments count: \"" + std::to_string(count) +
+                                         "\". Expected: \"1\".");
+            }
+            if (args[0].isObject()) {
+              Object object = args[0].asObject(runtime);
+              if (object.isHostObject<NativeApiObjectHostObject>(runtime)) {
+                auto host = object.getHostObject<NativeApiObjectHostObject>(runtime);
+                if (host->released() || host->object() != nil) {
+                  host->releaseNativeCounterpart();
+                  return Value::undefined();
+                }
+              }
+            }
+            Value description =
+                runtime.global().getPropertyAsFunction(runtime, "String").call(runtime, args[0]);
+            throw JSError(runtime, description.asString(runtime).utf8(runtime) +
+                                       " is an object which is not a native wrapper.");
+          });
+    }
     if (property == "__fastEnumeration") {
       auto bridge = bridge_;
       return Function::createFromHostFunction(

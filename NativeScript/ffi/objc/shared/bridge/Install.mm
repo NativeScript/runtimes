@@ -1954,6 +1954,9 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
     if (typeof objc.autoreleasepool !== 'function') {
       objc.autoreleasepool = api.autoreleasepool;
     }
+    if (typeof globalThis.__releaseNativeCounterpart !== 'function') {
+      globalThis.__releaseNativeCounterpart = api.__releaseNativeCounterpart;
+    }
   }
 
   function defineInlineFunction(name, value) {

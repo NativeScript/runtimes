@@ -138,7 +138,7 @@ void transferOwnershipToNative(napi_env env, napi_value value, id object) {
 
 namespace {
 constexpr const char* kNativePointerProperty = "__ns_native_ptr";
-constexpr const char* kProxyTargetProperty = "__ns_proxy_target";
+constexpr napi_type_tag kReleasedWrapperTypeTag = {0x6e73726c736477ULL, 0x8a1f3c5e7b2d4f60ULL};
 
 napi_value findConstructorForClassObject(napi_env env, ObjCBridgeState* bridgeState, Class cls,
                                          napi_value fallback = nullptr) {
@@ -202,21 +202,13 @@ napi_value JS_releaseNativeCounterpart(napi_env env, napi_callback_info cbinfo) 
     return nullptr;
   }
 
-  // A wrapper released earlier keeps a null native pointer; releasing it again
-  // is a no-op, as on Android.
+  // Releasing an already released wrapper is a no-op, as on Android.
   napi_valuetype argType = napi_undefined;
-  napi_typeof(env, arg, &argType);
-  if (argType == napi_object) {
-    bool hasNativePointer = false;
-    napi_value nativePointer = nullptr;
-    napi_valuetype nativePointerType = napi_undefined;
-    if (napi_has_named_property(env, arg, kNativePointerProperty, &hasNativePointer) == napi_ok &&
-        hasNativePointer &&
-        napi_get_named_property(env, arg, kNativePointerProperty, &nativePointer) == napi_ok &&
-        napi_typeof(env, nativePointer, &nativePointerType) == napi_ok &&
-        nativePointerType == napi_null) {
-      return nullptr;
-    }
+  bool released = false;
+  if (napi_typeof(env, arg, &argType) == napi_ok && argType == napi_object &&
+      napi_check_object_type_tag(env, arg, &kReleasedWrapperTypeTag, &released) == napi_ok &&
+      released) {
+    return nullptr;
   }
 
   std::string description = "<value>";
@@ -241,7 +233,7 @@ napi_value JS_releaseNativeCounterpart(napi_env env, napi_callback_info cbinfo) 
 }
 
 const char* nativeObjectProxySource = R"(
-  (function (object, isArray, transferOwnershipToNative) {
+  (function (object, isArray, transferOwnershipToNative, targetSymbol) {
     let isTransfered = false;
     const boundMethods = Object.create(null);
     let objectAtIndexMethod;
@@ -281,6 +273,10 @@ const char* nativeObjectProxySource = R"(
 
     return new Proxy(object, {
       get (target, name, receiver) {
+        if (name === targetSymbol) {
+          return target;
+        }
+
         if (name === "superclass" && typeof target.class === "function") {
           return target.class().superclass();
         }
@@ -389,10 +385,6 @@ const char* nativeObjectProxySource = R"(
           return undefined;
         }
 
-        if (name === "__ns_proxy_target") {
-          return target;
-        }
-
         if (isArray) {
           const index = Number(name);
           if (!isNaN(index)) {
@@ -457,6 +449,10 @@ void initProxyFactory(napi_env env, ObjCBridgeState* state) {
   napi_create_string_utf8(env, nativeObjectProxySource, NAPI_AUTO_LENGTH, &script);
   napi_run_script(env, script, &result);
   state->createNativeProxy = make_ref(env, result);
+
+  napi_value targetSymbol;
+  napi_create_symbol(env, nullptr, &targetSymbol);
+  state->proxyTargetSymbol = make_ref(env, targetSymbol);
 
   napi_value transferOwnershipToNative;
   napi_create_function(env, "transferOwnershipToNative", NAPI_AUTO_LENGTH,
@@ -1004,7 +1000,8 @@ bool ObjCBridgeState::releaseObjectWrapper(napi_env env, napi_value wrapper) {
   // own wrap of the same object.
   napi_value proxyTarget = nullptr;
   napi_valuetype proxyTargetType = napi_undefined;
-  if (napi_get_named_property(env, wrapper, kProxyTargetProperty, &proxyTarget) == napi_ok &&
+  if (napi_get_property(env, wrapper, get_ref_value(env, proxyTargetSymbol), &proxyTarget) ==
+          napi_ok &&
       napi_typeof(env, proxyTarget, &proxyTargetType) == napi_ok &&
       proxyTargetType == napi_object) {
     napi_remove_wrap(env, proxyTarget, nullptr);
@@ -1013,6 +1010,7 @@ bool ObjCBridgeState::releaseObjectWrapper(napi_env env, napi_value wrapper) {
   napi_value releasedPointer = nullptr;
   napi_get_null(env, &releasedPointer);
   napi_set_named_property(env, wrapper, kNativePointerProperty, releasedPointer);
+  napi_type_tag_object(env, wrapper, &kReleasedWrapperTypeTag);
 
   [object release];
   return true;

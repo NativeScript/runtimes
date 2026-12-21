@@ -624,6 +624,27 @@ class NativeApiObjectHostObject final
     }
   }
 
+  // Releases the native object now instead of when this wrapper is collected.
+  // Returns false when it was already released.
+  bool releaseNativeCounterpart() {
+    if (released_) {
+      return false;
+    }
+    id object = object_;
+    bool owned = ownsObject_;
+    if (object != nil) {
+      disownObject(object, class_conformsToProtocol(object_getClass(object),
+                                                    @protocol(NativeApiClassBuilderProtocol)));
+    }
+    released_ = true;
+    if (owned && object != nil) {
+      [object release];
+    }
+    return true;
+  }
+
+  bool released() const { return released_; }
+
   void disownObject(id expected, bool preserveExpandos = false) {
     if (object_ == expected) {
       if (bridge_ != nullptr && expected != nil) {
@@ -993,6 +1014,11 @@ class NativeApiObjectHostObject final
 
   Value get(Runtime& runtime, const PropNameID& name) override {
     bridge_->requireOwnerRuntime(runtime);
+    if (released_) {
+      throw JSError(runtime,
+                    "There was no native counterpart to the JavaScript object. Native API was "
+                    "called with a likely plain object.");
+    }
     std::string property = name.utf8(runtime);
 
     // Fast path: check expando cache first (hot path for method calls).
@@ -1701,6 +1727,7 @@ class NativeApiObjectHostObject final
   bool ownsObject_ = false;
   bool wrapperRetainedObject_ = false;
   bool consumed_ = false;
+  bool released_ = false;
   // Set when this wrapper represents a JS-subclass instance whose `$base`/
   // super dispatch must resolve against a specific ObjC superclass (rather
   // than the receiver's own class) — see the "super" property handling in

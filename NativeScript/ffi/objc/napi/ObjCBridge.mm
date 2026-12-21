@@ -995,6 +995,7 @@ ObjCBridgeState::~ObjCBridgeState() {
   deleteRef(referenceClass);
   deleteRef(functionReferenceClass);
   deleteRef(createNativeProxy);
+  deleteRef(proxyTargetSymbol);
   deleteRef(createFastEnumeratorIterator);
   deleteRef(transferOwnershipToNative);
 
@@ -1077,10 +1078,11 @@ napi_value ObjCBridgeState::proxyNativeObject(napi_env env, napi_value object, i
     napi_value factory = get_ref_value(env, createNativeProxy);
     napi_value transferOwnershipFunc = get_ref_value(env, this->transferOwnershipToNative);
     napi_value global;
-    napi_value args[3] = {object, nullptr, transferOwnershipFunc};
+    napi_value args[4] = {object, nullptr, transferOwnershipFunc,
+                          get_ref_value(env, proxyTargetSymbol)};
     napi_get_boolean(env, true, &args[1]);
     napi_get_global(env, &global);
-    napi_call_function(env, global, factory, 3, args, &result);
+    napi_call_function(env, global, factory, 4, args, &result);
   }
 
   napi_value nativePointer = Pointer::create(env, nativeObject);
