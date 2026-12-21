@@ -65,9 +65,12 @@ public:
 
     // Called on each runtime's own thread. Callbacks from other threads keep the
     // engine until they return, so nested entries unwind before it resumes.
-    static void MarkRuntimeThread() { RuntimeThreadFlag() = true; }
+    static void MarkRuntimeThread(EngineHost *host) { RuntimeThreadHost() = host; }
 
-    static bool ReleasesLockInJavaCalls() { return RuntimeThreadFlag() && IsMultithreaded(); }
+    // The host whose engine this thread releases in Java calls, or null.
+    static EngineHost *ReleasingHost() {
+        return IsMultithreaded() ? RuntimeThreadHost() : nullptr;
+    }
 
 #if defined(NS_JSI_HOST_RUNTIME)
     // Adopts a runtime the embedder owns. The reference must outlive this host:
@@ -138,9 +141,9 @@ private:
         return flag;
     }
 
-    static bool &RuntimeThreadFlag() {
-        static thread_local bool isRuntimeThread = false;
-        return isRuntimeThread;
+    static EngineHost *&RuntimeThreadHost() {
+        static thread_local EngineHost *host = nullptr;
+        return host;
     }
 
     std::unique_ptr<engine::Runtime> m_runtime;
@@ -250,18 +253,14 @@ private:
 // Java code, so other threads can enter JS meanwhile. Multithreaded mode only.
 class JSUnlockScope {
 public:
-    explicit JSUnlockScope(engine::Runtime &rt) {
-        if (!EngineHost::ReleasesLockInJavaCalls()) return;
-        m_host = JSScope::HostFor(rt);
+    explicit JSUnlockScope(engine::Runtime &) {
+        m_host = EngineHost::ReleasingHost();
+        if (m_host == nullptr) return;
         m_depth = m_host->LockDepth();
 #if defined(TARGET_ENGINE_V8)
-        v8::Isolate *isolate = m_host->Isolate();
-        // Isolate entries live on one stack shared by all threads.
-        while (v8::Isolate::TryGetCurrent() == isolate) {
-            isolate->Exit();
-            m_isolateEntries++;
-        }
-        m_unlocker.emplace(isolate);
+        // The isolate entries stay in place: a thread that enters meanwhile
+        // exits again before this one relocks.
+        m_unlocker.emplace(m_host->Isolate());
 #endif
         for (int i = 0; i < m_depth; i++) m_host->Unlock();
     }
@@ -271,7 +270,6 @@ public:
         for (int i = 0; i < m_depth; i++) m_host->Lock();
 #if defined(TARGET_ENGINE_V8)
         m_unlocker.reset();
-        for (int i = 0; i < m_isolateEntries; i++) m_host->Isolate()->Enter();
 #endif
     }
 
@@ -280,10 +278,9 @@ public:
     JSUnlockScope &operator=(const JSUnlockScope &) = delete;
 
 private:
-    std::shared_ptr<EngineHost> m_host;
+    EngineHost *m_host = nullptr;
     int m_depth = 0;
 #if defined(TARGET_ENGINE_V8)
-    int m_isolateEntries = 0;
     std::optional<v8::Unlocker> m_unlocker;
 #endif
 };

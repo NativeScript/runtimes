@@ -72,23 +72,11 @@ class NapiScope {
 // this one runs native code. Multithreaded mode only.
 class NapiUnlockScope {
  public:
-  explicit NapiUnlockScope(napi_env env) : isolate_(env->isolate) {
-    if (!js_releases_lock_in_native_calls() || !v8::Locker::IsLocked(isolate_)) {
-      return;
-    }
-    // Isolate entries live on one stack shared by all threads, so leave them
-    // before another thread can enter, and restore them after relocking.
-    while (v8::Isolate::TryGetCurrent() == isolate_) {
-      isolate_->Exit();
-      entries_++;
-    }
-    unlocker_.emplace(isolate_);
-  }
-
-  ~NapiUnlockScope() {
-    unlocker_.reset();
-    for (int i = 0; i < entries_; i++) {
-      isolate_->Enter();
+  // The isolate entries stay in place: only the runtime thread unlocks, and a
+  // thread that enters meanwhile exits again before this one relocks.
+  explicit NapiUnlockScope(napi_env env) {
+    if (js_releases_lock_in_native_calls() && v8::Locker::IsLocked(env->isolate)) {
+      unlocker_.emplace(env->isolate);
     }
   }
 
@@ -96,8 +84,6 @@ class NapiUnlockScope {
   NapiUnlockScope& operator=(const NapiUnlockScope&) = delete;
 
  private:
-  v8::Isolate* isolate_;
-  int entries_ = 0;
   std::optional<v8::Unlocker> unlocker_;
 };
 

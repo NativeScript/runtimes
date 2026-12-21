@@ -214,10 +214,10 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     // Index 13 == AppConfig.KnownKeys.EnableMultithreadedJavascript.
     JniLocalRef multithreaded(_env->GetObjectArrayElement(args, 13));
     EngineHost::SetMultithreaded((bool) multithreaded);
-    EngineHost::MarkRuntimeThread();
 
     EngineHost::SetFlags(flags.c_str());
     engineHost = EngineHost::Create();
+    EngineHost::MarkRuntimeThread(engineHost.get());
     if (engineHost == nullptr) {
         throw NativeScriptException("Failed to create JS runtime");
     }
