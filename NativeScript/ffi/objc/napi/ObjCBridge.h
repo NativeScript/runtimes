@@ -451,6 +451,7 @@ class ObjCBridgeState {
 
   void unregisterObject(id object) noexcept;
   bool unregisterObjectIfRefMatches(id object, napi_ref ref) noexcept;
+  bool releaseObjectWrapper(napi_env env, napi_value wrapper);
   void detachObject(id object) noexcept;
   void trackObject(id object) noexcept;
   bool isTrackedObjectAlive(id object) const noexcept;
@@ -986,6 +987,7 @@ class ObjCBridgeState {
   napi_ref referenceClass = nullptr;
   napi_ref functionReferenceClass = nullptr;
   napi_ref createNativeProxy = nullptr;
+  napi_ref proxyTargetSymbol = nullptr;
   napi_ref createFastEnumeratorIterator = nullptr;
   napi_ref transferOwnershipToNative = nullptr;
 #if defined(TARGET_ENGINE_HERMES)
