@@ -19,7 +19,6 @@
 #include <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
 #include <cassert>
-#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -138,7 +137,11 @@ void reportNativeCallbackError(napi_env env, napi_value error) {
   }
 }
 
-void Closure::destroyOnOwningThread(Closure* closure) { deleteClosureOnOwningThread(closure); }
+void Closure::destroyOnOwningThread(Closure* closure) {
+  if (closure != nullptr) {
+    closure->release();
+  }
+}
 
 inline bool selectorEndsWithErrorParam(SEL selector) {
   if (selector == nullptr) {
@@ -181,6 +184,22 @@ inline bool isNSErrorMethodCallback(Closure* closure, ffi_cif* cif) {
   return selectorEndsWithErrorParam(closure->selector);
 }
 
+// Takes the exception a failed call left behind. Returns false when there is
+// none because the env is tearing down (e.g. a terminated worker) and can no
+// longer run JS.
+inline bool takeCallbackException(napi_env env, napi_status status, napi_value* exception) {
+  bool pending = false;
+  napi_is_exception_pending(env, &pending);
+  napi_get_and_clear_last_exception(env, exception);
+  return !(status == napi_cannot_run_js || (status == napi_pending_exception && !pending));
+}
+
+inline void zeroReturnValue(ffi_cif* cif, void* ret) {
+  if (ret != nullptr && cif->rtype->type != FFI_TYPE_VOID) {
+    memset(ret, 0, cif->rtype->size);
+  }
+}
+
 inline void JSCallbackInner(Closure* closure, napi_value func, napi_value thisArg, napi_value* argv,
                             size_t argc, bool* done, void* ret) {
   napi_env env = closure->env;
@@ -199,7 +218,10 @@ inline void JSCallbackInner(Closure* closure, napi_value func, napi_value thisAr
   // Likely it will circle back to JS. We have try/catch around all native calls from JS,
   // so those are likely to catch it.
   if (status != napi_ok) {
-    napi_get_and_clear_last_exception(env, &result);
+    if (!takeCallbackException(env, status, &result)) {
+      zeroReturnValue(&closure->cif, ret);
+      return;
+    }
     napi_valuetype resultType;
     napi_typeof(env, result, &resultType);
 
@@ -270,7 +292,10 @@ void invokeJSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
 
   napi_status status = napi_call_function(env, thisArg, func, cif->nargs - 2, argv, &result);
   if (status != napi_ok) {
-    napi_get_and_clear_last_exception(env, &result);
+    if (!takeCallbackException(env, status, &result)) {
+      zeroReturnValue(cif, ret);
+      return;
+    }
 
     if (isNSErrorMethodCallback(closure, cif)) {
       if (ret != nullptr && cif->rtype != nullptr && cif->rtype->size > 0) {
@@ -402,10 +427,10 @@ struct ForeignThreadCall {
   void** args;
   void* data;
 
-  std::mutex mutex;
-  std::condition_variable cv;
-  bool done = false;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
   NSException* exception = nil;
+
+  ~ForeignThreadCall() { dispatch_release(done); }
 };
 
 std::mutex gForeignThreadDispatchersMutex;
@@ -426,15 +451,11 @@ void runForeignThreadCall(napi_env env, napi_value /*jsCallback*/, void* /*conte
       }
     }
   }
-  if (!ran && call->cif->rtype->type != FFI_TYPE_VOID) {
-    memset(call->ret, 0, call->cif->rtype->size);
+  if (!ran) {
+    zeroReturnValue(call->cif, call->ret);
   }
 
-  {
-    std::lock_guard<std::mutex> lock(call->mutex);
-    call->done = true;
-  }
-  call->cv.notify_one();
+  dispatch_semaphore_signal(call->done);
 }
 
 void finalizeForeignThreadDispatcher(napi_env /*env*/, void* finalizeData, void* /*hint*/) {
@@ -451,7 +472,6 @@ void callFromForeignThread(napi_env env, ClosureInvoker invoke, ffi_cif* cif, vo
   call.args = args;
   call.data = data;
 
-  std::unique_lock<std::mutex> lock(call.mutex);
   bool posted = false;
   {
     std::lock_guard<std::mutex> dispatchersLock(gForeignThreadDispatchersMutex);
@@ -460,14 +480,10 @@ void callFromForeignThread(napi_env env, ClosureInvoker invoke, ffi_cif* cif, vo
              napi_call_threadsafe_function(it->second, &call, napi_tsfn_blocking) == napi_ok;
   }
   if (!posted) {
-    lock.unlock();
-    if (cif->rtype->type != FFI_TYPE_VOID) {
-      memset(ret, 0, cif->rtype->size);
-    }
+    zeroReturnValue(cif, ret);
     return;
   }
-  call.cv.wait(lock, [&call] { return call.done; });
-  lock.unlock();
+  dispatch_semaphore_wait(call.done, DISPATCH_TIME_FOREVER);
 
   if (call.exception != nil) {
     @throw [call.exception autorelease];
@@ -481,7 +497,9 @@ void JSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
 #else
   Closure* closure = (Closure*)data;
   if (std::this_thread::get_id() != closure->jsThreadId) {
+    closure->retain();
     callFromForeignThread(closure->env, invokeJSMethodCallback, cif, ret, args, data);
+    closure->release();
     return;
   }
   invokeInNativeCallbackScope(closure->env, invokeJSMethodCallback, cif, ret, args, data);
@@ -494,7 +512,9 @@ void JSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
 #else
   Closure* closure = (Closure*)data;
   if (std::this_thread::get_id() != closure->jsThreadId) {
+    closure->retain();
     callFromForeignThread(closure->env, invokeJSFunctionCallback, cif, ret, args, data);
+    closure->release();
     return;
   }
   invokeInNativeCallbackScope(closure->env, invokeJSFunctionCallback, cif, ret, args, data);

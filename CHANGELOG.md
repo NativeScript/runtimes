@@ -20,4 +20,5 @@
 - Node-API: classes from frameworks loaded after startup (e.g. ScreenCaptureKit's `SCWindow`) wrap as their real class, including `Class` values returned from native code.
 - Node-API: members of protocols a class adopts only at runtime (in a class extension, a category, or on a private class) are available on its instances, as on the V8 bridge.
 - Node-API: reading a struct field that holds a null pointer returns `null` instead of throwing.
+- Node-API: JS methods and C function pointers that native code calls from another thread run on the JS thread, like blocks, instead of aborting the host, and callbacks still queued when a worker terminates no longer abort the process.
 - Hermes: bridge objects stay in the runtime that created them and the bridge survives that runtime's teardown.

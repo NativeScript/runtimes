@@ -248,6 +248,7 @@ loadTest("./WebNodeBuiltins");
 loadTest("./VMTests");
 
 loadTest("./Timers");
+loadTest("./ForeignThreadCallbackTests");
 
 loadTest("./URL");
 loadTest("./URLSearchParams");
