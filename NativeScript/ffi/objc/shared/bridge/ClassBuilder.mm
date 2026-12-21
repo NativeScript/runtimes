@@ -167,22 +167,11 @@ const char* nativeApiEngineFastEnumerationEncoding() {
   return encoding;
 }
 
-NSUInteger nativeApiEngineSymbolIteratorCountByEnumerating(
-    id self, SEL, NSFastEnumerationState* state,
-    id __unsafe_unretained stackbuf[], NSUInteger len) {
-  if (len == 0 || state == nullptr || stackbuf == nullptr) {
-    return 0;
-  }
-
-  auto registration = findNativeApiClassBuilder(self);
-  if (!registration || registration->runtime == nullptr ||
-      registration->bridge == nullptr) {
-    return 0;
-  }
-
-  Runtime& runtime = *registration->runtime;
+NSUInteger countByEnumeratingJSIterator(
+    id self, Runtime& runtime, const std::shared_ptr<NativeApiBridge>& bridge,
+    NSFastEnumerationState* state, id __unsafe_unretained stackbuf[],
+    NSUInteger len) {
   NativeApiRuntimeScope runtimeScope(runtime);
-  auto bridge = registration->bridge;
   try {
     Value receiver = makeNativeObjectValue(runtime, bridge, self, false);
     if (!receiver.isObject()) {
@@ -263,6 +252,34 @@ NSUInteger nativeApiEngineSymbolIteratorCountByEnumerating(
   } catch (const std::exception&) {
     return 0;
   }
+}
+
+NSUInteger nativeApiEngineSymbolIteratorCountByEnumerating(
+    id self, SEL, NSFastEnumerationState* state,
+    id __unsafe_unretained stackbuf[], NSUInteger len) {
+  if (len == 0 || state == nullptr || stackbuf == nullptr) {
+    return 0;
+  }
+
+  auto registration = findNativeApiClassBuilder(self);
+  if (!registration || registration->runtime == nullptr ||
+      registration->bridge == nullptr) {
+    return 0;
+  }
+
+  Runtime& runtime = *registration->runtime;
+  auto bridge = registration->bridge;
+  const auto& invoker = bridge->nativeCallbackInvoker();
+  if (!bridge->invokeCallbacksOnNativeCallerThread() || !invoker) {
+    return countByEnumeratingJSIterator(self, runtime, bridge, state, stackbuf,
+                                        len);
+  }
+  NSUInteger count = 0;
+  invoker([&]() {
+    count = countByEnumeratingJSIterator(self, runtime, bridge, state,
+                                         stackbuf, len);
+  });
+  return count;
 }
 
 NativeApiSymbol runtimeSymbolForClass(

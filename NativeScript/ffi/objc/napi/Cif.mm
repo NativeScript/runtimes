@@ -1,4 +1,5 @@
 #include "Cif.h"
+#include "CallbackThreading.h"
 #include <Foundation/Foundation.h>
 #include <algorithm>
 #include <cstring>
@@ -81,6 +82,8 @@ inline void updateGeneratedNapiDispatchCompatibility(Cif* cif) {
       return;
     }
   }
+
+  cif->skipGeneratedNapiDispatch = nativescript::nativeCallsReleaseEnvLock();
 }
 
 }  // namespace

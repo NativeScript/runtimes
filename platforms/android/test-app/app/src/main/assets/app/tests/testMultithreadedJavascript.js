@@ -16,4 +16,66 @@ describe("Test multithreaded javascript ", () => {
             }
         })).start();
     });
+
+    it("runs a callback while JS waits in a Java call for it", () => {
+        const mainThreadId = java.lang.Thread.currentThread().getId();
+        const latch = new java.util.concurrent.CountDownLatch(1);
+        let callbackThreadId = -1;
+        new java.lang.Thread(new java.lang.Runnable({
+            run() {
+                callbackThreadId = java.lang.Thread.currentThread().getId();
+                latch.countDown();
+            }
+        })).start();
+
+        expect(latch.await(2, java.util.concurrent.TimeUnit.SECONDS)).toBe(true);
+        expect(callbackThreadId).not.toEqual(mainThreadId);
+    });
+
+    describe("__nonBlocking", () => {
+        function waitFor(calls, done, check) {
+            const deadline = Date.now() + 5000;
+            (function poll() {
+                if (calls.length > 0) {
+                    check();
+                    done();
+                } else if (Date.now() > deadline) {
+                    fail("The non-blocking method never ran.");
+                    done();
+                } else {
+                    setTimeout(poll, 10);
+                }
+            })();
+        }
+
+        it("lets the Java caller return before the JS method runs", done => {
+            const mainThreadId = java.lang.Thread.currentThread().getId();
+            const calls = [];
+            const runnable = new java.lang.Runnable({
+                run: __nonBlocking(() => calls.push(java.lang.Thread.currentThread().getId()))
+            });
+            const executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+            executor.submit(runnable).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            executor.shutdown();
+
+            expect(calls.length).toBe(0);
+            waitFor(calls, done, () => expect(calls).toEqual([mainThreadId]));
+        });
+
+        it("rejects methods that return a value", () => {
+            const callable = new java.util.concurrent.Callable({
+                call: __nonBlocking(() => "value")
+            });
+            const executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                expect(() => executor.submit(callable).get(2, java.util.concurrent.TimeUnit.SECONDS)).toThrow();
+            } finally {
+                executor.shutdown();
+            }
+        });
+
+        it("rejects values that aren't functions", () => {
+            expect(() => __nonBlocking({})).toThrowError(TypeError);
+        });
+    });
 });

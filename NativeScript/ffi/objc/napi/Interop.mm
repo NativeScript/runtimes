@@ -795,6 +795,15 @@ void registerInterop(napi_env env, napi_value global) {
           .data = nullptr,
       },
       {
+          .utf8name = "nonBlocking",
+          .method = interop_nonBlocking,
+          .getter = nullptr,
+          .setter = nullptr,
+          .value = nullptr,
+          .attributes = napi_enumerable,
+          .data = nullptr,
+      },
+      {
           .utf8name = "adopt",
           .method = interop_adopt,
           .getter = nullptr,
@@ -877,7 +886,7 @@ void registerInterop(napi_env env, napi_value global) {
       },
   };
 
-  napi_define_properties(env, interop, 13, properties);
+  napi_define_properties(env, interop, sizeof(properties) / sizeof(properties[0]), properties);
 
   napi_set_named_property(env, global, "interop", interop);
 }
@@ -942,6 +951,26 @@ napi_value interop_addProtocol(napi_env env, napi_callback_info info) {
   builder->addProtocol(proto);
 
   return nullptr;
+}
+
+napi_value interop_nonBlocking(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value fn = nullptr;
+  napi_get_cb_info(env, info, &argc, &fn, nullptr, nullptr);
+  napi_valuetype type = napi_undefined;
+  if (argc < 1 || napi_typeof(env, fn, &type) != napi_ok || type != napi_function) {
+    napi_throw_type_error(env, nullptr, "interop.nonBlocking expects a function.");
+    return nullptr;
+  }
+  napi_value policy = nullptr;
+  napi_create_string_utf8(env, "nonBlocking", NAPI_AUTO_LENGTH, &policy);
+  napi_property_descriptor marker = {
+      .utf8name = "__nativeScriptCallbackThread",
+      .value = policy,
+      .attributes = static_cast<napi_property_attributes>(napi_writable | napi_configurable),
+  };
+  napi_define_properties(env, fn, 1, &marker);
+  return fn;
 }
 
 napi_value interop_adopt(napi_env env, napi_callback_info info) {
@@ -2213,6 +2242,7 @@ void* FunctionReference::getFunctionPointer(MDSectionOffset offset, bool isBlock
         new Closure(env, ObjCBridgeState::InstanceData(env)->metadata, offset, isBlock),
         [](Closure* closure) { closure->release(); });
     closure->func = ref;
+    applyClosureCallbackPolicy(env, closure.get(), get_ref_value(env, ref));
   }
 
   return closure->fnptr;

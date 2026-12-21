@@ -207,6 +207,10 @@ public class Runtime {
     private boolean cachedDiscardUncaughtJsExceptions;
     private boolean cachedEnableMultithreadedJavascript;
 
+    // Methods wrapped in __nonBlocking, by object id. Read from any thread
+    // without the engine lock.
+    private final ConcurrentHashMap<Integer, String[]> nonBlockingMethods = new ConcurrentHashMap<>();
+
     private final DynamicConfiguration dynamicConfig;
 
     private final int runtimeId;
@@ -453,6 +457,7 @@ public class Runtime {
 
     public void releaseNativeCounterpart(int nativeObjectId) {
         objectTable.remove(nativeObjectId);
+        nonBlockingMethods.remove(nativeObjectId);
     }
 
     /*
@@ -808,6 +813,7 @@ public class Runtime {
     public void notifyGc(int[] objectIds) {
         for (int id: objectIds) {
                 objectTable.remove(id);
+                nonBlockingMethods.remove(id);
         }
         notifyGc(runtimeId, objectIds);
     }
@@ -1087,6 +1093,7 @@ public class Runtime {
             return false;
         }
         objectTable.remove(javaObjectID);
+        nonBlockingMethods.remove(javaObjectID);
         return true;
     }
 
@@ -1343,6 +1350,27 @@ public class Runtime {
         return arr;
     }
 
+    @RuntimeCallable
+    private void registerNonBlockingMethods(int javaObjectID, String[] methodNames) {
+        nonBlockingMethods.put(javaObjectID, methodNames);
+    }
+
+    private boolean isNonBlockingMethod(int javaObjectID, String methodName) {
+        if (nonBlockingMethods.isEmpty()) {
+            return false;
+        }
+        String[] names = nonBlockingMethods.get(javaObjectID);
+        if (names == null) {
+            return false;
+        }
+        for (String name : names) {
+            if (name.equals(methodName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Object dispatchCallJSMethodNative(final int javaObjectID, Class<?> claz, final String methodName, boolean isConstructor, Class<?> retType, final Object[] args) throws NativeScriptException {
         return dispatchCallJSMethodNative(javaObjectID, claz, methodName, isConstructor, 0, retType, args);
     }
@@ -1356,6 +1384,27 @@ public class Runtime {
         final Object[] tmpArgs = extendConstructorArgs(methodName, isConstructor, args);
         final boolean discardUncaughtJsExceptions = this.cachedDiscardUncaughtJsExceptions;
         boolean enableMultithreadedJavascript = this.cachedEnableMultithreadedJavascript;
+
+        if (!isWorkThread && !isConstructor && isNonBlockingMethod(javaObjectID, methodName)) {
+            if (retType != void.class && retType != Void.class) {
+                throw new NativeScriptException("__nonBlocking can only wrap methods that return void, but " + methodName + " returns " + retType.getName() + ".");
+            }
+            threadScheduler.post(new Runnable() {
+                @Override
+                public void run() {
+                    PackagedArgs packagedArgs = packageArgs(tmpArgs);
+                    try {
+                        callJSMethodNative(getRuntimeId(), javaObjectID, claz, methodName, MethodNameIds.idOf(methodName), returnType, false, packagedArgs.count, packagedArgs.values, packagedArgs.refs);
+                    } catch (NativeScriptException e) {
+                        if (!discardUncaughtJsExceptions) {
+                            throw e;
+                        }
+                        passExceptionToJS(e, false, true);
+                    }
+                }
+            });
+            return null;
+        }
 
         if (enableMultithreadedJavascript || isWorkThread) {
             PackagedArgs packagedArgs = packageArgs(tmpArgs);

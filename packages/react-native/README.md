@@ -269,6 +269,10 @@ someNativeApi(() => {
 ```
 
 The transform rewrites those callbacks to `NativeScript.jsInvoker(fn)`.
+
+A callback that returns `void` can also be wrapped in `interop.nonBlocking(fn)`:
+it is queued on its JS thread with its arguments copied or retained, and the
+native caller returns without waiting.
 `"use ui"` is rejected in React Native; use a Worklets `"worklet"` callback with
 `NativeScript.scheduleOnUI()` instead.
 

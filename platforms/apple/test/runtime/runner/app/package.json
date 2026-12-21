@@ -1,3 +1,6 @@
 {
-    "main": "index"
+    "main": "index",
+    "ios": {
+        "enableMultithreadedJavascript": true
+    }
 }

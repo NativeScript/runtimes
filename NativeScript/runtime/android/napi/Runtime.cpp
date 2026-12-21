@@ -225,6 +225,11 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     JniLocalRef contentKeyedBindings(_env->GetObjectArrayElement(args, 14));
     MetadataNode::SetContentKeyedBindings((bool) contentKeyedBindings);
 
+    // Index 13 == AppConfig.KnownKeys.EnableMultithreadedJavascript.
+    JniLocalRef multithreaded(_env->GetObjectArrayElement(args, 13));
+    js_set_multithreaded((bool) multithreaded);
+    js_mark_runtime_thread();
+
     js_set_runtime_flags(flags.c_str());
     auto runtimeStatus = js_create_runtime(&rt);
     if (runtimeStatus != napi_ok || rt == nullptr) {
@@ -305,6 +310,8 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     napi_util::napi_set_function(env, global, "__time", CallbackHandlers::TimeCallback);
     napi_util::napi_set_function(env, global, "__releaseNativeCounterpart",
                                  CallbackHandlers::ReleaseNativeCounterpartCallback);
+    napi_util::napi_set_function(env, global, "__nonBlocking",
+                                 CallbackHandlers::NonBlockingCallback);
     napi_util::napi_set_function(env, global, "__postFrameCallback",
                                  CallbackHandlers::PostFrameCallback);
     napi_util::napi_set_function(env, global, "__removeFrameCallback",
@@ -744,6 +751,7 @@ Runtime::CreateJSInstanceNative(JNIEnv *_jEnv, jobject obj, jobject javaObject, 
     DEBUG_WRITE("createJSInstanceNative: implementationObject");
 
     m_objectManager->Link(jsInstance, javaObjectID, nullptr, extNode);
+    CallbackHandlers::RegisterNonBlockingMethods(env, implementationObject, javaObjectID);
 }
 
 jint Runtime::GenerateNewObjectId(JNIEnv *jEnv, jobject obj) {

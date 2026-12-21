@@ -1919,6 +1919,15 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
       interop.FunctionReference,
       { kind: 'functionReference', sizeof: pointerSize }
     );
+    interop.nonBlocking = function nonBlocking(fn) {
+      if (typeof fn !== 'function') {
+        throw new TypeError('interop.nonBlocking expects a function.');
+      }
+      Object.defineProperty(fn, '__nativeScriptCallbackThread', {
+        value: 'nonBlocking', configurable: true, writable: true
+      });
+      return fn;
+    };
     if (interop.types && typeof interop.types === 'object') {
       Object.keys(interop.types).forEach(function(name) {
         var value = interop.types[name];

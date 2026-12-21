@@ -1463,9 +1463,13 @@ prepareNativeApiObjCInvocation(
   prepared->preparedInvoker = lookupObjCPreparedInvoker(
       dispatchIdForEngineSignature(prepared->signature,
                                    SignatureCallKind::ObjCMethod));
-  prepared->engineInvoker = lookupGeneratedEngineObjCGsdInvoker(
-      dispatchIdForEngineSignature(prepared->signature,
-                                   SignatureCallKind::ObjCMethod));
+  // Generated invokers call native code without the invocation invoker, which
+  // must release the engine lock in multithreaded mode.
+  if (!bridge->nativeInvocationInvoker()) {
+    prepared->engineInvoker = lookupGeneratedEngineObjCGsdInvoker(
+        dispatchIdForEngineSignature(prepared->signature,
+                                     SignatureCallKind::ObjCMethod));
+  }
   prepared->isNSErrorOutMethod =
       isNSErrorOutEngineMethodSignature(prepared->signature);
   prepared->isInitMethod = prepared->selectorName.rfind("init", 0) == 0;
@@ -1714,8 +1718,11 @@ Value callObjCSelector(Runtime& runtime,
   engineInvocation.selector = selector;
   engineInvocation.selectorName = selectorName;
   engineInvocation.signature = *signature;
-  engineInvocation.engineInvoker = lookupGeneratedEngineObjCGsdInvoker(
-      dispatchIdForEngineSignature(*signature, SignatureCallKind::ObjCMethod));
+  if (!bridge->nativeInvocationInvoker()) {
+    engineInvocation.engineInvoker = lookupGeneratedEngineObjCGsdInvoker(
+        dispatchIdForEngineSignature(*signature,
+                                     SignatureCallKind::ObjCMethod));
+  }
   engineInvocation.isNSErrorOutMethod =
       isNSErrorOutEngineMethodSignature(*signature);
   engineInvocation.isInitMethod = selectorName.rfind("init", 0) == 0;

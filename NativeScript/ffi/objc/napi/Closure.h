@@ -49,6 +49,12 @@ bool rethrowNapiNativeCallbackException(
 void initForeignThreadCallbacks(napi_env env);
 #endif
 
+class Closure;
+
+// Reads the interop.nonBlocking marker on func into closure->nonBlocking, and
+// throws a TypeError when the closure returns a value.
+void applyClosureCallbackPolicy(napi_env env, Closure* closure, napi_value func);
+
 class Closure {
  public:
   static void callBlockFromMainThread(napi_env env, napi_value js_cb,
@@ -73,6 +79,10 @@ class Closure {
   bool isSetter = false;
   std::string propertyName;
   SEL selector = nullptr;
+
+  // interop.nonBlocking: called off the JS thread, the call is queued to it
+  // and the native caller returns without waiting.
+  bool nonBlocking = false;
 
   std::thread::id jsThreadId = std::this_thread::get_id();
   CFRunLoopRef jsRunLoop = CFRunLoopGetCurrent();

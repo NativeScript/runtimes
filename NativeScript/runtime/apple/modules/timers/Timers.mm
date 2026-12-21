@@ -9,7 +9,6 @@
 #include <atomic>
 #include <cmath>
 #include "Timers.h"
-#include "ffi/objc/napi/CallbackThreading.h"
 
 static std::atomic<int> gActiveTimers{0};
 struct TimerToken;
@@ -213,20 +212,15 @@ bool MarkTimerInactive(NSTimerHandle* handle) {
   return didDeactivate;
 }
 
-bool shouldAvoidMainQueueSyncWhileHoldingHermesLock(napi_env env) {
-#ifdef TARGET_ENGINE_HERMES
+bool shouldAvoidMainQueueSyncWhileHoldingJsLock(napi_env env) {
+  (void)env;
   if ([NSThread isMainThread]) {
     return false;
   }
 
-  // A native-caller-thread callback already owns the Hermes JS lock. A
-  // synchronous hop to main can deadlock if the main run loop is draining jobs.
-  return nativescript::isNativeCallerThreadCallbackActive() ||
-         (env != nullptr && js_current_env_lock_depth(env) > 0);
-#else
-  (void)env;
-  return false;
-#endif
+  // A JS callback running on this thread owns the env lock. A synchronous hop
+  // to main can deadlock if the main thread is waiting for that lock.
+  return js_is_multithreaded();
 }
 
 void DrainPendingJobs(napi_env env) {
@@ -257,7 +251,7 @@ void AddTimerToMainRunLoop(napi_env env, NSTimer* timer) {
     return;
   }
 
-  if (shouldAvoidMainQueueSyncWhileHoldingHermesLock(env)) {
+  if (shouldAvoidMainQueueSyncWhileHoldingJsLock(env)) {
     [timer retain];
     dispatch_async(dispatch_get_main_queue(), ^{
       addTimer();
@@ -292,7 +286,7 @@ void DisposeTimerHandle(napi_env callEnv, NSTimerHandle* handle, bool invalidate
 
   if ([NSThread isMainThread]) {
     disposeTimer();
-  } else if (shouldAvoidMainQueueSyncWhileHoldingHermesLock(
+  } else if (shouldAvoidMainQueueSyncWhileHoldingJsLock(
                  callEnv != nullptr ? callEnv : handle->env)) {
     [handle retain];
     dispatch_async(dispatch_get_main_queue(), ^{

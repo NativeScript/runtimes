@@ -371,6 +371,16 @@
   return result;
 }
 
++ (BOOL)callOnBackgroundThread:(void (^)(NSString*, NSInteger))block timeout:(NSTimeInterval)timeout {
+  dispatch_group_t group = dispatch_group_create();
+  dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+    @autoreleasepool {
+      block([NSString stringWithFormat:@"value-%d", 42], 42);
+    }
+  });
+  return dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) == 0;
+}
+
 - (void (^)())getBlock {
   return nil;
 }

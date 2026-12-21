@@ -74,6 +74,9 @@ typedef UIView TNSPlatformView;
 + (NSString*)callRecursively:(NSString* (^)())block;
 
 + (NSString*)callOnThread:(NSString* (^)())block;
+// Calls block on a background thread with a temporary string and waits up to
+// timeout seconds for the call to return. Returns whether it returned in time.
++ (BOOL)callOnBackgroundThread:(void (^)(NSString*, NSInteger))block timeout:(NSTimeInterval)timeout;
 
 - (void (^)())getBlock;
 - (void (^)())getBlockFromNative;

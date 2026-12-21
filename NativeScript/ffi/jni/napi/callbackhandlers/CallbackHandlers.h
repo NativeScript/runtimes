@@ -136,6 +136,14 @@ namespace tns {
 
         static napi_value ReleaseNativeCounterpartCallback(napi_env env, napi_callback_info info);
 
+        // __nonBlocking(fn): a Java call of fn from another thread posts it to the
+        // runtime thread and returns without waiting. Void methods only.
+        static napi_value NonBlockingCallback(napi_env env, napi_callback_info info);
+
+        // Tells Java which methods of the implementation object are non-blocking.
+        static void RegisterNonBlockingMethods(napi_env env, napi_value implementationObject,
+                                               int javaObjectID);
+
         static napi_value FindClass(napi_env env, const char *name);
 
         static napi_value NewThreadCallback(napi_env env, napi_callback_info info);
@@ -232,6 +240,8 @@ namespace tns {
         static jfieldID CURRENT_OBJECTCLASS_FIELD_ID;
 
         static jmethodID REGISTER_CONSTRUCTED_INSTANCE_ID;
+
+        static jmethodID REGISTER_NON_BLOCKING_METHODS_ID;
 
         static jmethodID GET_TYPE_METADATA;
 

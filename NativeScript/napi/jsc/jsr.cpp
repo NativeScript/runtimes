@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <ctime>
 #include <string>
+#include <unordered_map>
 
 #include "NativeScriptAssert.h"
 #endif
@@ -96,16 +97,35 @@ napi_status js_create_napi_env(napi_env* env, jsr_ns_runtime runtime) {
 
 napi_status js_set_runtime_flags(const char* flags) { return napi_ok; }
 
+namespace {
+std::unordered_map<napi_env, int>& envLockDepths() {
+  static thread_local auto* depths = new std::unordered_map<napi_env, int>();
+  return *depths;
+}
+}  // namespace
+
 napi_status js_lock_env(napi_env env) {
   if (env == nullptr) return napi_invalid_arg;
   env->js_mutex.lock();
+  envLockDepths()[env] += 1;
   return napi_ok;
 }
 
 napi_status js_unlock_env(napi_env env) {
   if (env == nullptr) return napi_invalid_arg;
+  auto& depths = envLockDepths();
+  auto it = depths.find(env);
+  if (it != depths.end() && --it->second <= 0) {
+    depths.erase(it);
+  }
   env->js_mutex.unlock();
   return napi_ok;
+}
+
+int js_env_lock_depth(napi_env env) {
+  auto& depths = envLockDepths();
+  auto it = depths.find(env);
+  return it == depths.end() ? 0 : it->second;
 }
 
 napi_status js_free_napi_env(napi_env env) {

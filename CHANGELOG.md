@@ -12,6 +12,8 @@
 - Convert typed arrays passed to Java calls, and surface throwing getters during bulk number reads on every engine.
 - Convert values assigned to primitive array elements like the V8 runtime, and throw to JS when that conversion throws.
 - Skip the V8 ES module cleanup the Android build does not link.
+- With `enableMultithreadedJavascript`, the runtime thread releases the engine while it runs Java code, so a callback from another thread no longer deadlocks when JS is waiting for that thread. Every engine, Node-API and JSI.
+- Add `__nonBlocking(fn)`: when Java calls the wrapped `void` method from another thread, it is queued on the runtime thread and the caller returns without waiting.
 
 ### Apple
 
@@ -23,3 +25,6 @@
 - Node-API: JS methods and C function pointers that native code calls from another thread run on the JS thread, like blocks, instead of aborting the host, and callbacks still queued when a worker terminates no longer abort the process.
 - Add `__releaseNativeCounterpart(obj)`, as on Android: it releases the native object behind a wrapper now instead of when the wrapper is collected. Later use of the wrapper throws, and releasing it again does nothing.
 - Hermes: bridge objects stay in the runtime that created them and the bridge survives that runtime's teardown.
+- Add `ios.enableMultithreadedJavascript` (package.json, default off), as on Android: callbacks from other threads run on the calling thread under the engine lock, and the runtime thread releases the engine while it runs native code, so a callback no longer deadlocks when JS is waiting for its thread. Every engine. Hermes used to do this unconditionally and now follows the setting; with it off, callbacks run on the JS thread and the caller waits.
+- Add `interop.nonBlocking(fn)`: when native code calls the wrapped `void` callback from another thread, it is queued on the JS thread and the caller returns without waiting. Arguments are copied or retained. Also in Node, Bun and Deno.
+- Zero-argument `void` blocks called from another thread wait for JS again instead of being queued; use `interop.nonBlocking` to queue them.

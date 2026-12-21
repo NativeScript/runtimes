@@ -6,6 +6,7 @@
 #define TEST_APP_JSR_H
 
 #include <memory>
+#include <optional>
 
 #ifdef __ANDROID__
 #include "JEnv.h"
@@ -65,6 +66,39 @@ class NapiScope {
   v8::Context::Scope context_scope_;
   //    v8::HandleScope handle_scope_;
   napi_handle_scope napiHandleScope_;
+};
+
+// Releases this thread's Locker, so other threads can enter the isolate while
+// this one runs native code. Multithreaded mode only.
+class NapiUnlockScope {
+ public:
+  explicit NapiUnlockScope(napi_env env) : isolate_(env->isolate) {
+    if (!js_releases_lock_in_native_calls() || !v8::Locker::IsLocked(isolate_)) {
+      return;
+    }
+    // Isolate entries live on one stack shared by all threads, so leave them
+    // before another thread can enter, and restore them after relocking.
+    while (v8::Isolate::TryGetCurrent() == isolate_) {
+      isolate_->Exit();
+      entries_++;
+    }
+    unlocker_.emplace(isolate_);
+  }
+
+  ~NapiUnlockScope() {
+    unlocker_.reset();
+    for (int i = 0; i < entries_; i++) {
+      isolate_->Enter();
+    }
+  }
+
+  NapiUnlockScope(const NapiUnlockScope&) = delete;
+  NapiUnlockScope& operator=(const NapiUnlockScope&) = delete;
+
+ private:
+  v8::Isolate* isolate_;
+  int entries_ = 0;
+  std::optional<v8::Unlocker> unlocker_;
 };
 
 class NapiEscapableScope {

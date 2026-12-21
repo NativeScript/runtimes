@@ -136,7 +136,8 @@ inline NativeApiResolvedSelectorGroupCall resolveNativeApiSelectorGroupCall(
     prepared = prepareNativeApiObjCInvocation(
         runtime, data.bridge, selectorLookupClass, data.receiverIsClass,
         selectorName, selectedMember);
-    if (prepared->engineInvoker == nullptr) {
+    if (prepared->engineInvoker == nullptr &&
+        !data.bridge->nativeInvocationInvoker()) {
       uint64_t dispatchId = dispatchIdForEngineSignature(
           prepared->signature, SignatureCallKind::ObjCMethod);
       if (auto gsdInvoker = lookupGsdInvoker(dispatchId)) {

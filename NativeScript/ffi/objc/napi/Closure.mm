@@ -253,7 +253,7 @@ void invokeJSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
   napi_env env = closure->env;
 
 #ifdef ENABLE_JS_RUNTIME
-  NapiScope scope(env);
+  NativeCallbackScope scope(env);
 #endif
 
   auto bridgeState = ObjCBridgeState::InstanceData(env);
@@ -392,9 +392,140 @@ void invokeJSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data)
   JSCallbackInner(closure, func, thisArg, argv, cif->nargs, nullptr, ret);
 }
 
-#ifndef ENABLE_JS_RUNTIME
 using ClosureInvoker = void (*)(ffi_cif* cif, void* ret, void* args[], void* data);
 
+// Arguments of a queued interop.nonBlocking call, owned so the native caller
+// can return before JS runs: objects are retained, blocks copied and C strings
+// duplicated. Other values, raw pointers included, are copied as they are.
+class QueuedClosureArguments final {
+ public:
+  QueuedClosureArguments(Closure* closure, ffi_cif* cif, void* args[], bool isBlock) {
+    std::vector<size_t> offsets(cif->nargs);
+    size_t size = 0;
+    for (unsigned i = 0; i < cif->nargs; i++) {
+      size_t align = std::max<size_t>(cif->arg_types[i]->alignment, 1);
+      size = (size + align - 1) / align * align;
+      offsets[i] = size;
+      size += cif->arg_types[i]->size;
+    }
+    storage_.resize((size + sizeof(max_align_t) - 1) / sizeof(max_align_t));
+    auto* bytes = reinterpret_cast<uint8_t*>(storage_.data());
+    values_.resize(cif->nargs);
+    for (unsigned i = 0; i < cif->nargs; i++) {
+      values_[i] = bytes + offsets[i];
+      memcpy(values_[i], args[i], cif->arg_types[i]->size);
+    }
+
+    size_t first = isBlock ? 1 : 0;
+    for (size_t i = 0; i < closure->argTypes.size() && i + first < cif->nargs; i++) {
+      void* slot = values_[i + first];
+      switch (closure->argTypes[i]->kind) {
+        case mdTypeAnyObject:
+        case mdTypeProtocolObject:
+        case mdTypeClassObject:
+        case mdTypeInstanceObject:
+        case mdTypeNSStringObject:
+        case mdTypeNSMutableStringObject:
+          if (id object = *static_cast<id*>(slot)) {
+            objects_.push_back([object retain]);
+          }
+          break;
+        case mdTypeBlock:
+          if (id block = *static_cast<id*>(slot)) {
+            *static_cast<id*>(slot) = [block copy];
+            objects_.push_back(*static_cast<id*>(slot));
+          }
+          break;
+        case mdTypeString:
+          if (const char* string = *static_cast<const char**>(slot)) {
+            *static_cast<char**>(slot) = strdup(string);
+            strings_.push_back(*static_cast<char**>(slot));
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  ~QueuedClosureArguments() {
+    for (id object : objects_) [object release];
+    for (char* string : strings_) free(string);
+  }
+
+  QueuedClosureArguments(const QueuedClosureArguments&) = delete;
+  QueuedClosureArguments& operator=(const QueuedClosureArguments&) = delete;
+
+  void** values() { return values_.data(); }
+
+ private:
+  std::vector<max_align_t> storage_;
+  std::vector<void*> values_;
+  std::vector<id> objects_;
+  std::vector<char*> strings_;
+};
+
+// A closure call that runs on the JS thread. A waiting call holds the native
+// caller's arguments and return slot; a queued call owns copies and has none.
+struct ForeignThreadCall {
+  ClosureInvoker invoke = nullptr;
+  ffi_cif* cif = nullptr;
+  void* ret = nullptr;
+  void** args = nullptr;
+  Closure* closure = nullptr;
+
+  std::unique_ptr<QueuedClosureArguments> queued;
+  dispatch_semaphore_t done = nullptr;
+  NSException* exception = nil;
+
+  ~ForeignThreadCall() {
+    if (done != nullptr) dispatch_release(done);
+  }
+};
+
+void runForeignThreadCall(ForeignThreadCall* call, bool canRun) {
+  bool ran = false;
+  if (canRun) {
+    @autoreleasepool {
+      @try {
+        uint64_t queuedReturn[4] = {};
+        call->invoke(call->cif, call->queued ? queuedReturn : call->ret,
+                     call->queued ? call->queued->values() : call->args, call->closure);
+        ran = true;
+      } @catch (NSException* exception) {
+        if (call->queued) {
+          NSLog(@"NativeScript: interop.nonBlocking callback threw %@", exception);
+        } else {
+          call->exception = [exception retain];
+        }
+      }
+    }
+  }
+
+  if (call->queued) {
+    call->closure->release();
+    delete call;
+    return;
+  }
+  if (!ran) {
+    zeroReturnValue(call->cif, call->ret);
+  }
+  dispatch_semaphore_signal(call->done);
+}
+
+#ifdef ENABLE_JS_RUNTIME
+bool postForeignThreadCall(ForeignThreadCall* call) {
+  CFRunLoopRef runloop = call->closure->jsRunLoop;
+  if (runloop == nullptr) {
+    runloop = CFRunLoopGetMain();
+  }
+  CFRunLoopPerformBlock(runloop, kCFRunLoopCommonModes, ^{
+    runForeignThreadCall(call, true);
+  });
+  CFRunLoopWakeUp(runloop);
+  return true;
+}
+#else
 struct ClosureInvocation {
   ClosureInvoker invoke;
   ffi_cif* cif;
@@ -411,51 +542,19 @@ void runClosureInvocation(void* data) {
 void invokeInNativeCallbackScope(napi_env env, ClosureInvoker invoke, ffi_cif* cif, void* ret,
                                  void* args[], void* data) {
   ClosureInvocation invocation{invoke, cif, ret, args, data};
-  if (!NativeCallbackScope::run(env, runClosureInvocation, &invocation) &&
-      cif->rtype->type != FFI_TYPE_VOID) {
-    memset(ret, 0, cif->rtype->size);
+  if (!NativeCallbackScope::run(env, runClosureInvocation, &invocation)) {
+    zeroReturnValue(cif, ret);
   }
 }
-
-// A closure invoked on a thread other than the JS thread is forwarded to it
-// through one threadsafe function per env, and the native caller waits for JS
-// to return.
-struct ForeignThreadCall {
-  ClosureInvoker invoke;
-  ffi_cif* cif;
-  void* ret;
-  void** args;
-  void* data;
-
-  dispatch_semaphore_t done = dispatch_semaphore_create(0);
-  NSException* exception = nil;
-
-  ~ForeignThreadCall() { dispatch_release(done); }
-};
 
 std::mutex gForeignThreadDispatchersMutex;
 std::unordered_map<napi_env, napi_threadsafe_function> gForeignThreadDispatchers;
 
-void runForeignThreadCall(napi_env env, napi_value /*jsCallback*/, void* /*context*/, void* data) {
-  auto call = static_cast<ForeignThreadCall*>(data);
-  bool ran = false;
-  // env is null when the env is torn down with calls still pending.
-  if (env != nullptr) {
-    // The JS thread of a Node-API host has no autorelease pool of its own.
-    @autoreleasepool {
-      @try {
-        call->invoke(call->cif, call->ret, call->args, call->data);
-        ran = true;
-      } @catch (NSException* exception) {
-        call->exception = [exception retain];
-      }
-    }
-  }
-  if (!ran) {
-    zeroReturnValue(call->cif, call->ret);
-  }
-
-  dispatch_semaphore_signal(call->done);
+// One threadsafe function per env forwards calls to the JS thread. env is
+// null when the env is torn down with calls still pending.
+void runForeignThreadCallFromTsfn(napi_env env, napi_value /*jsCallback*/, void* /*context*/,
+                                  void* data) {
+  runForeignThreadCall(static_cast<ForeignThreadCall*>(data), env != nullptr);
 }
 
 void finalizeForeignThreadDispatcher(napi_env /*env*/, void* finalizeData, void* /*hint*/) {
@@ -463,62 +562,94 @@ void finalizeForeignThreadDispatcher(napi_env /*env*/, void* finalizeData, void*
   gForeignThreadDispatchers.erase(static_cast<napi_env>(finalizeData));
 }
 
-void callFromForeignThread(napi_env env, ClosureInvoker invoke, ffi_cif* cif, void* ret,
-                           void* args[], void* data) {
+bool postForeignThreadCall(ForeignThreadCall* call) {
+  std::lock_guard<std::mutex> dispatchersLock(gForeignThreadDispatchersMutex);
+  auto it = gForeignThreadDispatchers.find(call->closure->env);
+  return it != gForeignThreadDispatchers.end() &&
+         napi_call_threadsafe_function(it->second, call, napi_tsfn_blocking) == napi_ok;
+}
+#endif  // ENABLE_JS_RUNTIME
+
+void runOnJSThread(ClosureInvoker invoke, ffi_cif* cif, void* ret, void* args[],
+                   Closure* closure) {
+#ifdef ENABLE_JS_RUNTIME
+  invoke(cif, ret, args, closure);
+#else
+  invokeInNativeCallbackScope(closure->env, invoke, cif, ret, args, closure);
+#endif
+}
+
+void queueOnJSThread(ClosureInvoker invoke, ffi_cif* cif, void* args[], Closure* closure,
+                     bool isBlock) {
+  auto call = new ForeignThreadCall();
+  call->invoke = invoke;
+  call->cif = cif;
+  call->closure = closure;
+  call->queued = std::make_unique<QueuedClosureArguments>(closure, cif, args, isBlock);
+  closure->retain();
+  if (!postForeignThreadCall(call)) {
+    closure->release();
+    delete call;
+  }
+}
+
+void waitOnJSThread(ClosureInvoker invoke, ffi_cif* cif, void* ret, void* args[],
+                    Closure* closure) {
   ForeignThreadCall call;
   call.invoke = invoke;
   call.cif = cif;
   call.ret = ret;
   call.args = args;
-  call.data = data;
-
-  bool posted = false;
-  {
-    std::lock_guard<std::mutex> dispatchersLock(gForeignThreadDispatchersMutex);
-    auto it = gForeignThreadDispatchers.find(env);
-    posted = it != gForeignThreadDispatchers.end() &&
-             napi_call_threadsafe_function(it->second, &call, napi_tsfn_blocking) == napi_ok;
-  }
-  if (!posted) {
+  call.closure = closure;
+  call.done = dispatch_semaphore_create(0);
+  if (!postForeignThreadCall(&call)) {
     zeroReturnValue(cif, ret);
     return;
   }
   dispatch_semaphore_wait(call.done, DISPATCH_TIME_FOREVER);
-
   if (call.exception != nil) {
     @throw [call.exception autorelease];
   }
 }
-#endif  // ENABLE_JS_RUNTIME
 
-void JSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
-#ifdef ENABLE_JS_RUNTIME
-  invokeJSMethodCallback(cif, ret, args, data);
-#else
-  Closure* closure = (Closure*)data;
-  if (std::this_thread::get_id() != closure->jsThreadId) {
-    closure->retain();
-    callFromForeignThread(closure->env, invokeJSMethodCallback, cif, ret, args, data);
-    closure->release();
+// Runs a closure called from native code: directly on the JS thread; from
+// another thread queued for interop.nonBlocking closures, on that thread under
+// the env lock in multithreaded mode, and otherwise on the JS thread while the
+// caller waits.
+void dispatchClosureCall(ClosureInvoker invoke, ffi_cif* cif, void* ret, void* args[],
+                         Closure* closure, bool isBlock) {
+  if (std::this_thread::get_id() == closure->jsThreadId) {
+    runOnJSThread(invoke, cif, ret, args, closure);
     return;
   }
-  invokeInNativeCallbackScope(closure->env, invokeJSMethodCallback, cif, ret, args, data);
+
+  closure->retain();
+  struct ClosureRetainGuard {
+    Closure* closure;
+    ~ClosureRetainGuard() { closure->release(); }
+  } retainGuard{closure};
+
+  if (closure->nonBlocking) {
+    queueOnJSThread(invoke, cif, args, closure, isBlock);
+  } else if (shouldInvokeCallbackOnNativeCallerThread()) {
+#ifdef ENABLE_JS_RUNTIME
+    detail::native_caller_thread_callback_depth += 1;
+    struct DepthGuard {
+      ~DepthGuard() { detail::native_caller_thread_callback_depth -= 1; }
+    } depthGuard;
+    invoke(cif, ret, args, closure);
 #endif
+  } else {
+    waitOnJSThread(invoke, cif, ret, args, closure);
+  }
+}
+
+void JSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
+  dispatchClosureCall(invokeJSMethodCallback, cif, ret, args, (Closure*)data, false);
 }
 
 void JSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
-#ifdef ENABLE_JS_RUNTIME
-  invokeJSFunctionCallback(cif, ret, args, data);
-#else
-  Closure* closure = (Closure*)data;
-  if (std::this_thread::get_id() != closure->jsThreadId) {
-    closure->retain();
-    callFromForeignThread(closure->env, invokeJSFunctionCallback, cif, ret, args, data);
-    closure->release();
-    return;
-  }
-  invokeInNativeCallbackScope(closure->env, invokeJSFunctionCallback, cif, ret, args, data);
-#endif
+  dispatchClosureCall(invokeJSFunctionCallback, cif, ret, args, (Closure*)data, false);
 }
 
 struct JSBlockCallContext {
@@ -552,64 +683,18 @@ void Closure::callBlockFromMainThread(napi_env env, napi_value js_cb, void* cont
 #endif
 }
 
-#ifndef ENABLE_JS_RUNTIME
 void invokeJSBlockCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
   Closure* closure = (Closure*)data;
+#ifdef ENABLE_JS_RUNTIME
+  NativeCallbackScope scope(closure->env);
+#endif
   JSBlockCallContext ctx{cif, ret, args};
   Closure::callBlockFromMainThread(closure->env, get_ref_value(closure->env, closure->func),
                                    closure, &ctx);
 }
-#endif  // ENABLE_JS_RUNTIME
 
 void JSBlockCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
-  Closure* closure = (Closure*)data;
-  napi_env env = closure->env;
-  closure->retain();
-  struct ClosureRetainGuard {
-    Closure* closure;
-    ~ClosureRetainGuard() {
-      if (closure != nullptr) {
-        closure->release();
-      }
-    }
-  } retainGuard{closure};
-
-  auto currentThreadId = std::this_thread::get_id();
-
-  JSBlockCallContext ctx{cif, ret, args};
-
-  if (currentThreadId == closure->jsThreadId || shouldInvokeCallbackOnNativeCallerThread()) {
-#ifdef ENABLE_JS_RUNTIME
-    NativeCallbackScope scope(env);
-    Closure::callBlockFromMainThread(env, get_ref_value(env, closure->func), closure, &ctx);
-#else
-    invokeInNativeCallbackScope(env, invokeJSBlockCallback, cif, ret, args, closure);
-#endif
-  } else {
-#ifndef ENABLE_JS_RUNTIME
-    callFromForeignThread(env, invokeJSBlockCallback, cif, ret, args, closure);
-#else
-    auto runloop = closure->jsRunLoop;
-    if (runloop == nullptr) {
-      runloop = CFRunLoopGetMain();
-    }
-
-    if (runloop == nullptr) {
-      NapiScope scope(env);
-      Closure::callBlockFromMainThread(env, get_ref_value(env, closure->func), closure, &ctx);
-    } else {
-      JSBlockCallContext* ctxPtr = &ctx;
-      dispatch_semaphore_t done = dispatch_semaphore_create(0);
-      CFRunLoopPerformBlock(runloop, kCFRunLoopCommonModes, ^{
-        NapiScope scope(env);
-        Closure::callBlockFromMainThread(env, get_ref_value(env, closure->func), closure, ctxPtr);
-        dispatch_semaphore_signal(done);
-      });
-      CFRunLoopWakeUp(runloop);
-      dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    }
-#endif  // ENABLE_JS_RUNTIME
-  }
+  dispatchClosureCall(invokeJSBlockCallback, cif, ret, args, (Closure*)data, true);
 }
 
 Closure::Closure(napi_env env, std::string encoding, bool isBlock, bool isMethod) {
@@ -735,6 +820,29 @@ Closure::~Closure() {
   ffi_closure_free(closure);
 }
 
+void applyClosureCallbackPolicy(napi_env env, Closure* closure, napi_value func) {
+  bool hasPolicy = false;
+  if (closure == nullptr || func == nullptr ||
+      napi_has_named_property(env, func, "__nativeScriptCallbackThread", &hasPolicy) != napi_ok ||
+      !hasPolicy) {
+    return;
+  }
+  napi_value policy = nullptr;
+  char value[16] = {};
+  size_t length = 0;
+  if (napi_get_named_property(env, func, "__nativeScriptCallbackThread", &policy) != napi_ok ||
+      napi_get_value_string_utf8(env, policy, value, sizeof(value), &length) != napi_ok ||
+      strcmp(value, "nonBlocking") != 0) {
+    return;
+  }
+  if (closure->cif.rtype->type != FFI_TYPE_VOID) {
+    napi_throw_type_error(env, nullptr,
+                          "interop.nonBlocking can only wrap callbacks that return void.");
+    return;
+  }
+  closure->nonBlocking = true;
+}
+
 void Closure::retain() { retainCount.fetch_add(1, std::memory_order_relaxed); }
 
 void Closure::release() {
@@ -756,7 +864,7 @@ void initForeignThreadCallbacks(napi_env env) {
   napi_create_string_utf8(env, "NativeScriptForeignThreadCallback", NAPI_AUTO_LENGTH, &name);
   if (napi_create_threadsafe_function(env, nullptr, nullptr, name, 0, 1, env,
                                       finalizeForeignThreadDispatcher, nullptr,
-                                      runForeignThreadCall, &tsfn) != napi_ok) {
+                                      runForeignThreadCallFromTsfn, &tsfn) != napi_ok) {
     return;
   }
   napi_unref_threadsafe_function(env, tsfn);
