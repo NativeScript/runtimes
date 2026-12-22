@@ -1232,4 +1232,17 @@ describe(module.id, function () {
 //             expect(counter).toBeGreaterThan(2900);
 //         });
 //     }
+
+    it("registers a class declared with class syntax", function () {
+        class TNSClassSyntaxObject extends NSObject {
+            classSyntaxMethod() {}
+            static ObjCExposedMethods = { classSyntaxMethod: { returns: interop.types.void } };
+        }
+        NativeClass(TNSClassSyntaxObject);
+        expect(new TNSClassSyntaxObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+
+        var controller = NSObjectController.new();
+        controller.objectClass = TNSClassSyntaxObject;
+        expect(controller.newObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+    });
 });
