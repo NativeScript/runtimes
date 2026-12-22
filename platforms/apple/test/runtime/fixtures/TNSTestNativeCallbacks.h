@@ -112,3 +112,7 @@ typedef UIView TNSPlatformView;
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithDeclaredConformance;
 + (id<TNSProtocolOnlyBlockProtocol>)createPrivateImplementor;
 @end
+
+@interface TNSUnimplementedMembers : NSObject
+- (void)methodWithoutImplementation;
+@end

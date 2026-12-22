@@ -444,3 +444,9 @@
 }
 
 @end
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wincomplete-implementation"
+@implementation TNSUnimplementedMembers
+@end
+#pragma clang diagnostic pop

@@ -3,6 +3,11 @@ describe(module.id, function () {
         TNSClearOutput();
     });
 
+    it('throws for a method the receiver does not implement', function () {
+        var object = TNSUnimplementedMembers.alloc().init();
+        expect(function () { object.methodWithoutImplementation(); }).toThrow();
+    });
+
     it('Base_StaticBaseProtocolMethod1', function () {
         TNSBaseInterface.baseProtocolMethod1();
 
