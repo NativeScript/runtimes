@@ -2590,6 +2590,13 @@ napi_status napi_get_dataview_info(napi_env env, napi_value dataview,
     napi_value value{};
     CHECK_NAPI(napi_get_named_property(env, dataview, "buffer", &value));
     CHECK_NAPI(napi_get_arraybuffer_info(env, value, data, nullptr));
+    if (*data != nullptr) {
+      napi_value offset{};
+      double offsetValue{};
+      CHECK_NAPI(napi_get_named_property(env, dataview, "byteOffset", &offset));
+      CHECK_NAPI(napi_get_value_double(env, offset, &offsetValue));
+      *data = static_cast<uint8_t*>(*data) + static_cast<size_t>(offsetValue);
+    }
   }
 
   if (arraybuffer != nullptr) {

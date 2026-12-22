@@ -1740,7 +1740,12 @@ napi_status napi_get_typedarray_info(napi_env env, napi_value typedarray,
     JSValue jsArrayBuffer = JS_GetPropertyStr(env->context, value, "buffer");
     if (data) {
       size_t bufferSize;
-      *data = JS_GetArrayBuffer(env->context, &bufferSize, jsArrayBuffer);
+      uint8_t* base = JS_GetArrayBuffer(env->context, &bufferSize, jsArrayBuffer);
+      uint32_t viewOffset = 0;
+      JSValue offsetValue = JS_GetPropertyStr(env->context, value, "byteOffset");
+      JS_ToUint32(env->context, &viewOffset, offsetValue);
+      JS_FreeValue(env->context, offsetValue);
+      *data = base != NULL ? base + viewOffset : NULL;
     }
 
     if (arraybuffer) {
@@ -1784,7 +1789,12 @@ napi_status napi_get_dataview_info(napi_env env, napi_value dataview,
     JSValue jsArrayBuffer = JS_GetPropertyStr(env->context, value, "buffer");
     if (data) {
       size_t bufferSize;
-      *data = JS_GetArrayBuffer(env->context, &bufferSize, jsArrayBuffer);
+      uint8_t* base = JS_GetArrayBuffer(env->context, &bufferSize, jsArrayBuffer);
+      uint32_t viewOffset = 0;
+      JSValue offsetValue = JS_GetPropertyStr(env->context, value, "byteOffset");
+      JS_ToUint32(env->context, &viewOffset, offsetValue);
+      JS_FreeValue(env->context, offsetValue);
+      *data = base != NULL ? base + viewOffset : NULL;
     }
 
     if (arraybuffer) {
