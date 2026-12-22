@@ -726,6 +726,10 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
 
   static napi_status Unwrap(napi_env env, napi_value object,
                             WrapperInfo** result) {
+    if (!JSValueIsObject(env->context, ToJSValue(object))) {
+      return napi_set_last_error(env, napi_object_expected);
+    }
+
     *result = NativeInfo::GetNativeInfo<WrapperInfo>(
         env->context, ToJSObject(env, object), "[[jsc_wrapper_info]]");
     return napi_ok;
