@@ -1232,4 +1232,10 @@ describe(module.id, function () {
 //             expect(counter).toBeGreaterThan(2900);
 //         });
 //     }
+
+    it("keeps the declared class of a private class-cluster return value", function () {
+        var task = NSURLSession.sharedSession.webSocketTaskWithURL(NSURL.URLWithString("ws://localhost:1"));
+        expect(typeof task.sendMessageCompletionHandler).toBe("function");
+        task.cancel();
+    });
 });
