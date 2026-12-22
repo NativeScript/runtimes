@@ -2128,7 +2128,10 @@ bool MetadataNode::IsInstanceReceiver(napi_env env, napi_value jsThis, napi_ref 
     napi_status status;
     bool isHostObject = false;
     NAPI_GUARD(napi_is_host_object(env, jsThis, &isHostObject)) {}
-    return isHostObject;
+    // The proxy forwards to the instance behind it where the engine routes every
+    // access through the host object (QuickJS, JSC, Hermes).
+    return isHostObject ||
+           Runtime::GetRuntime(env)->GetObjectManager()->IsRuntimeJsObject(jsThis);
 #else
     // Fallback: identity-compare the receiver against the cached prototype.
     if (prototypeRef == nullptr) return true;
