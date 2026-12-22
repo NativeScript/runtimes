@@ -1985,6 +1985,15 @@ napi_status napi_coerce_to_number(napi_env env, napi_value value,
   CHECK_ARG(env, value);
   CHECK_ARG(env, result);
 
+  // JSValueToNumber converts a BigInt, which ToNumber rejects.
+  napi_valuetype type{};
+  CHECK_NAPI(napi_typeof(env, value, &type));
+  if (type == napi_bigint) {
+    napi_throw_type_error(env, nullptr,
+                          "Cannot convert a BigInt value to a number");
+    return napi_set_last_error(env, napi_pending_exception);
+  }
+
   JSValueRef exception{};
   double number{JSValueToNumber(env->context, ToJSValue(value), &exception)};
   CHECK_JSC(env, exception);

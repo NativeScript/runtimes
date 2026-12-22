@@ -2268,7 +2268,9 @@ napi_status napi_coerce_to_number(napi_env env, napi_value value,
   JSValue jsValue = *((JSValue*)value);
 
   double number;
-  JS_ToFloat64(env->context, &number, jsValue);
+  if (JS_ToFloat64(env->context, &number, jsValue) < 0) {
+    return napi_set_last_error(env, napi_pending_exception, NULL, 0, NULL);
+  }
 
   return CreateScopedResult(env, JS_NewFloat64(env->context, number), result);
 }

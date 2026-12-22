@@ -385,7 +385,12 @@ napi_status js_get_array_doubles(napi_env env, napi_value array, double* out, ui
       napi_get_and_clear_last_exception(env, &ignored);
       return napi_generic_failure;
     }
-    if (napi_get_value_double(env, element, &out[i]) != napi_ok) return napi_number_expected;
+    // napi_get_value_double coerces here, which would accept a BigInt.
+    napi_valuetype type;
+    if (napi_typeof(env, element, &type) != napi_ok || type != napi_number ||
+        napi_get_value_double(env, element, &out[i]) != napi_ok) {
+      return napi_number_expected;
+    }
   }
   *length = count;
   return napi_ok;
