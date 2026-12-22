@@ -1232,4 +1232,11 @@ describe(module.id, function () {
 //             expect(counter).toBeGreaterThan(2900);
 //         });
 //     }
+
+    it("overrides a property getter with a method of the same name", function () {
+        var TNSDescribed = NSObject.extend({ description() { return "derived"; } });
+        var holder = NSMutableArray.new();
+        holder.addObject(TNSDescribed.new());
+        expect(holder.description).toContain("derived");
+    });
 });
