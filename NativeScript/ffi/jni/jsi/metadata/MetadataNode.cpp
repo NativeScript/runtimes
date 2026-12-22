@@ -366,7 +366,19 @@ JsValue MetadataNode::GetImplementationObject(JsRuntime &rt, const JsValue &obje
             object.asObjectBorrowed(rt).getProperty(rt, CLASS_IMPLEMENTATION_OBJECT);
 
     if (!implementationObject.isUndefined()) {
-        return implementationObject;
+        if (!implementationObject.isString()) {
+            return implementationObject;
+        }
+
+        // An inherited class name: its owner is the implementation object.
+        do {
+            currentPrototype = js_util::getPrototypeOf(rt, currentPrototype.asObjectBorrowed(rt));
+            if (!currentPrototype.isObject()) {
+                return js_util::undefined();
+            }
+        } while (!js_util::has_own_property(rt, currentPrototype.asObjectBorrowed(rt),
+                                            CLASS_IMPLEMENTATION_OBJECT));
+        return currentPrototype;
     }
 
     auto objectAsObject = object.asObjectBorrowed(rt);

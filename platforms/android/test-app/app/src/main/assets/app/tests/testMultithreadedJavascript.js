@@ -62,6 +62,20 @@ describe("Test multithreaded javascript ", () => {
             waitFor(calls, done, () => expect(calls).toEqual([mainThreadId]));
         });
 
+        it("applies to instances Java creates", done => {
+            const calls = [];
+            const Task = java.lang.Object.extend({
+                interfaces: [java.lang.Runnable],
+                run: __nonBlocking(() => calls.push(true))
+            });
+            const executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+            executor.submit(Task.class.newInstance()).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            executor.shutdown();
+
+            expect(calls.length).toBe(0);
+            waitFor(calls, done, () => expect(calls.length).toBe(1));
+        });
+
         it("rejects methods that return a value", () => {
             const callable = new java.util.concurrent.Callable({
                 call: __nonBlocking(() => "value")
@@ -75,7 +89,7 @@ describe("Test multithreaded javascript ", () => {
         });
 
         it("rejects values that aren't functions", () => {
-            expect(() => __nonBlocking({})).toThrowError(TypeError);
+            expect(() => __nonBlocking({})).toThrowError(/__nonBlocking expects a function/);
         });
     });
 });
