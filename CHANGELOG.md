@@ -15,6 +15,8 @@
 
 ### Apple
 
+- **Breaking:** block parameters typed with CoreFoundation typedefs (`CMSampleBufferRef`, `CGImageRef`, `CFErrorRef`, …) arrive as bridged objects instead of pointers once metadata is regenerated. Pass them straight to native APIs, and remove pointer handling and manual `CFRetain`/`CFRelease`. Generic collection blocks are now typed with the class's type parameter.
+- **Breaking:** the minimum iOS version is now 15.0 (was 13.0).
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
 - Node-API: classes from frameworks loaded after startup (e.g. ScreenCaptureKit's `SCWindow`) wrap as their real class, including `Class` values returned from native code.
