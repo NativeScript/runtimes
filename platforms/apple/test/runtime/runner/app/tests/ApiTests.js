@@ -1232,4 +1232,11 @@ describe(module.id, function () {
 //             expect(counter).toBeGreaterThan(2900);
 //         });
 //     }
+
+    it("does not give a class the accessors of a subclass property", function () {
+        if (typeof NSView === "undefined") {
+            return;
+        }
+        expect(typeof NSView.alloc().init().autoscroll).toBe("function");
+    });
 });
