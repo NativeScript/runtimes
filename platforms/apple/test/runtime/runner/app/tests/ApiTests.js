@@ -1232,4 +1232,14 @@ describe(module.id, function () {
 //             expect(counter).toBeGreaterThan(2900);
 //         });
 //     }
+
+    it("copies struct fields with spread and Object.assign", function () {
+        var rect = new CGRect({ origin: { x: 1, y: 2 }, size: { width: 3, height: 4 } });
+        expect({ ...rect.origin }.x).toBe(1);
+        expect(Object.assign({}, rect.size).height).toBe(4);
+        expect(Object.keys(rect)).toContain("origin");
+
+        var range = NSValue.valueWithRange({ location: 1, length: 2 }).rangeValue;
+        expect({ ...range }.length).toBe(2);
+    });
 });

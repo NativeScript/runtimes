@@ -42,6 +42,7 @@ class NativeApiStructObjectHostObject final : public HostObject {
   }
 
   void* data() const { return data_; }
+  const std::shared_ptr<NativeApiBridge>& bridge() const { return bridge_; }
   std::shared_ptr<NativeApiAggregateInfo> info() const { return info_; }
   std::shared_ptr<std::vector<unsigned char>> storageOwner() const {
     return ownedData_;
@@ -54,6 +55,9 @@ class NativeApiStructObjectHostObject final : public HostObject {
   Value get(Runtime& runtime, const PropNameID& name) override;
   NativeApiHostSetResult set(Runtime& runtime, const PropNameID& name, const Value& value) override;
   std::vector<PropNameID> getPropertyNames(Runtime& runtime) override;
+#if !defined(TARGET_ENGINE_JSC) && !defined(TARGET_ENGINE_HERMES)
+  bool hasEnumerableProperties() const override { return true; }
+#endif
 
  private:
   std::shared_ptr<NativeApiBridge> bridge_;
@@ -65,7 +69,13 @@ class NativeApiStructObjectHostObject final : public HostObject {
   bool ownsData_ = true;
 };
 
-#ifdef TARGET_ENGINE_HERMES
+#if defined(TARGET_ENGINE_JSC) || defined(TARGET_ENGINE_HERMES)
+// Engines that cannot report host object properties as enumerable get a plain
+// object with accessors instead.
+#ifdef TARGET_ENGINE_JSC
+using NativeApiNativeState = HostObject;
+#endif
+
 class NativeApiStructObjectState final : public NativeApiNativeState {
  public:
   explicit NativeApiStructObjectState(
@@ -79,93 +89,106 @@ class NativeApiStructObjectState final : public NativeApiNativeState {
  private:
   std::shared_ptr<NativeApiStructObjectHostObject> host_;
 };
-#endif
 
 std::shared_ptr<NativeApiStructObjectHostObject> getNativeStructHostObject(
     Runtime& runtime, const Object& object) {
-  if (object.isHostObject<NativeApiStructObjectHostObject>(runtime)) {
-    return object.getHostObject<NativeApiStructObjectHostObject>(runtime);
-  }
 #ifdef TARGET_ENGINE_HERMES
   if (!object.hasNativeState<NativeApiStructObjectState>(runtime)) {
     return nullptr;
   }
-  return object.getNativeState<NativeApiStructObjectState>(runtime)->host();
-#else
-  return nullptr;
 #endif
+  auto state = object.getNativeState<NativeApiStructObjectState>(runtime);
+  return state != nullptr ? state->host() : nullptr;
 }
 
-Object createNativeStructHostObject(
-    Runtime& runtime, std::shared_ptr<NativeApiStructObjectHostObject> host) {
-#ifdef TARGET_ENGINE_HERMES
-  Object objectConstructor =
-      runtime.global().getPropertyAsObject(runtime, "Object");
-  Function defineProperty =
-      objectConstructor.getPropertyAsFunction(runtime, "defineProperty");
-  Object object(runtime);
-  object.setNativeState(runtime,
-                        std::make_shared<NativeApiStructObjectState>(host));
-  std::weak_ptr<NativeApiStructObjectHostObject> weakHost = host;
-
-  for (const auto& propertyName : host->getPropertyNames(runtime)) {
+#if defined(TARGET_ENGINE_JSC) || defined(TARGET_ENGINE_HERMES)
+// Accessors shared by every instance of a struct type. Fields are enumerable,
+// so spread, Object.assign and Object.keys copy them.
+Object makeNativeStructDescriptors(
+    Runtime& runtime,
+    const std::shared_ptr<NativeApiStructObjectHostObject>& host) {
+  Object descriptors(runtime);
+  const auto info = host->info();
+  auto names = host->getPropertyNames(runtime);
+  for (const char* name : {"kind", "name", "sizeof", "address", "toString"}) {
+    names.push_back(PropNameID::forAscii(runtime, name));
+  }
+  for (const auto& propertyName : names) {
     std::string property = propertyName.utf8(runtime);
-    const auto info = host->info();
     const bool isField = info != nullptr && std::any_of(
         info->fields.begin(), info->fields.end(),
         [&](const NativeApiAggregateField& field) {
           return field.name == property;
         });
-    if (!isField) {
-      object.setProperty(runtime, property.c_str(),
-                         host->get(runtime, propertyName));
-      continue;
-    }
 
     Object descriptor(runtime);
-    descriptor.setProperty(runtime, "configurable", false);
-    descriptor.setProperty(runtime, "enumerable", true);
+    descriptor.setProperty(runtime, "enumerable", isField);
     descriptor.setProperty(
         runtime, "get",
         Function::createFromHostFunction(
-            runtime, PropNameID::forUtf8(runtime, property), 0,
-            [weakHost, property](Runtime& runtime, const Value& receiver,
-                                 const Value*, size_t) -> Value {
-              auto host = weakHost.lock();
-              if (host == nullptr || !receiver.isObject()) {
-                throw JSError(runtime, "Invalid struct receiver");
-              }
-              Object receiverObject = receiver.asObject(runtime);
-              if (getNativeStructHostObject(runtime, receiverObject).get() !=
-                  host.get()) {
+            runtime, PropNameID::forAscii(runtime, property), 0,
+            [property](Runtime& runtime, const Value& receiver, const Value*,
+                       size_t) -> Value {
+              auto host = receiver.isObject()
+                  ? getNativeStructHostObject(runtime, receiver.asObject(runtime))
+                  : nullptr;
+              if (host == nullptr) {
                 throw JSError(runtime, "Invalid struct receiver");
               }
               return host->get(runtime,
-                               PropNameID::forUtf8(runtime, property));
+                               PropNameID::forAscii(runtime, property));
             }));
-
-    descriptor.setProperty(
-        runtime, "set",
-        Function::createFromHostFunction(
-            runtime, PropNameID::forUtf8(runtime, property), 1,
-            [weakHost, property](Runtime& runtime, const Value& receiver,
-                                 const Value* args, size_t count) -> Value {
-              auto host = weakHost.lock();
-              if (host == nullptr || !receiver.isObject() || count < 1) {
-                throw JSError(runtime, "Invalid struct receiver");
-              }
-              Object receiverObject = receiver.asObject(runtime);
-              if (getNativeStructHostObject(runtime, receiverObject).get() !=
-                  host.get()) {
-                throw JSError(runtime, "Invalid struct receiver");
-              }
-              host->set(runtime, PropNameID::forUtf8(runtime, property),
-                        args[0]);
-              return Value::undefined();
-            }));
-    defineProperty.call(runtime, object, makeString(runtime, property),
-                        descriptor);
+    if (isField) {
+      descriptor.setProperty(
+          runtime, "set",
+          Function::createFromHostFunction(
+              runtime, PropNameID::forAscii(runtime, property), 1,
+              [property](Runtime& runtime, const Value& receiver,
+                         const Value* args, size_t count) -> Value {
+                auto host = receiver.isObject() && count > 0
+                    ? getNativeStructHostObject(runtime,
+                                                receiver.asObject(runtime))
+                    : nullptr;
+                if (host == nullptr) {
+                  throw JSError(runtime, "Invalid struct receiver");
+                }
+                host->set(runtime, PropNameID::forAscii(runtime, property),
+                          args[0]);
+                return Value::undefined();
+              }));
+    }
+    descriptors.setProperty(runtime, property.c_str(), descriptor);
   }
+  return descriptors;
+}
+#endif
+
+#else
+std::shared_ptr<NativeApiStructObjectHostObject> getNativeStructHostObject(
+    Runtime& runtime, const Object& object) {
+  return object.isHostObject<NativeApiStructObjectHostObject>(runtime)
+      ? object.getHostObject<NativeApiStructObjectHostObject>(runtime)
+      : nullptr;
+}
+#endif
+
+Object createNativeStructHostObject(
+    Runtime& runtime, std::shared_ptr<NativeApiStructObjectHostObject> host) {
+#if defined(TARGET_ENGINE_JSC) || defined(TARGET_ENGINE_HERMES)
+  Object object(runtime);
+  object.setNativeState(runtime,
+                        std::make_shared<NativeApiStructObjectState>(host));
+  auto bridge = host->bridge();
+  Value descriptors = bridge->findStructDescriptors(runtime, host->info().get());
+  if (descriptors.isUndefined()) {
+    descriptors = Value(runtime, makeNativeStructDescriptors(runtime, host));
+    bridge->rememberStructDescriptors(runtime, host->info().get(), descriptors);
+  }
+  Function defineProperties =
+      runtime.global()
+          .getPropertyAsObject(runtime, "Object")
+          .getPropertyAsFunction(runtime, "defineProperties");
+  defineProperties.call(runtime, object, descriptors);
   return object;
 #else
   return Object::createFromHostObject(runtime, host);

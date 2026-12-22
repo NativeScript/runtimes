@@ -597,6 +597,7 @@ class NativeApiBridge {
     classValues_.clear();
     classPrototypes_.clear();
     pointerValues_.clear();
+    structDescriptors_.clear();
     decltype(objectExpandos_) objectExpandos;
     {
       std::lock_guard<std::mutex> lock(objectExpandosMutex_);
@@ -1265,6 +1266,19 @@ class NativeApiBridge {
       return Value::undefined();
     }
     return Value(runtime, *it->second);
+  }
+
+  Value findStructDescriptors(Runtime& runtime, const void* info) const {
+    auto it = structDescriptors_.find(info);
+    return it == structDescriptors_.end() ? Value::undefined()
+                                          : Value(runtime, *it->second);
+  }
+
+  void rememberStructDescriptors(Runtime& runtime, const void* info,
+                                 const Value& descriptors) {
+    if (!runtimeValuesReleased()) {
+      structDescriptors_[info] = std::make_shared<Value>(runtime, descriptors);
+    }
   }
 
   // Expandos are keyed native-pointer -> property -> owning-runtime, all
@@ -2547,6 +2561,7 @@ class NativeApiBridge {
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> classValues_;
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> classPrototypes_;
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> pointerValues_;
+  std::unordered_map<const void*, std::shared_ptr<Value>> structDescriptors_;
   mutable std::mutex objectExpandosMutex_;
   std::unordered_map<
       uintptr_t,

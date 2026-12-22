@@ -10,9 +10,30 @@ namespace v8engine {
 
 Value valueFromLocal(Runtime& runtime, v8::Local<v8::Value> value) { return Value(runtime, value); }
 
-v8::Local<v8::ObjectTemplate> hostObjectTemplate(Runtime& runtime) {
+v8::Intercepted queryEnumerableProperty(
+    v8::Local<v8::Name> property,
+    const v8::PropertyCallbackInfo<v8::Integer>& info) {
+  auto* holder = static_cast<HostObjectHolder*>(
+      info.Holder()->GetAlignedPointerFromInternalField(0, v8::kEmbedderDataTypeTagDefault));
+  if (holder == nullptr || holder->hostObject == nullptr || !property->IsString()) {
+    return v8::Intercepted::kNo;
+  }
+  Runtime runtime(holder->state);
+  std::string requested = PropNameID(info.GetIsolate(), property).utf8(runtime);
+  for (const auto& name : holder->hostObject->getPropertyNames(runtime)) {
+    if (name.utf8(runtime) == requested) {
+      info.GetReturnValue().Set(static_cast<int32_t>(v8::None));
+      return v8::Intercepted::kYes;
+    }
+  }
+  return v8::Intercepted::kNo;
+}
+
+v8::Local<v8::ObjectTemplate> hostObjectTemplate(Runtime& runtime, bool enumerable) {
   auto state = runtime.state();
-  if (state->hostObjectTemplate.IsEmpty()) {
+  auto& cached = enumerable ? state->enumerableHostObjectTemplate
+                            : state->hostObjectTemplate;
+  if (cached.IsEmpty()) {
     v8::Local<v8::ObjectTemplate> objectTemplate = v8::ObjectTemplate::New(runtime.isolate());
     objectTemplate->SetInternalFieldCount(1);
     // toString must be own property to override Object.prototype.toString
@@ -118,7 +139,7 @@ v8::Local<v8::ObjectTemplate> hostObjectTemplate(Runtime& runtime) {
             return v8::Intercepted::kYes;
           }
         },
-        nullptr, nullptr,
+        enumerable ? queryEnumerableProperty : nullptr, nullptr,
         [](const v8::PropertyCallbackInfo<v8::Array>& info) {
           auto* holder =
               static_cast<HostObjectHolder*>(info.Holder()->GetAlignedPointerFromInternalField(0, v8::kEmbedderDataTypeTagDefault));
@@ -204,9 +225,9 @@ v8::Local<v8::ObjectTemplate> hostObjectTemplate(Runtime& runtime) {
         },
         nullptr, nullptr, nullptr, v8::Local<v8::Value>(),
         v8::PropertyHandlerFlags::kNone));
-    state->hostObjectTemplate.Reset(runtime.isolate(), objectTemplate);
+    cached.Reset(runtime.isolate(), objectTemplate);
   }
-  return state->hostObjectTemplate.Get(runtime.isolate());
+  return cached.Get(runtime.isolate());
 }
 
 // Template for native object instances — uses kNonMasking so V8 checks
@@ -393,7 +414,7 @@ void functionWeakCallback(const v8::WeakCallbackInfo<FunctionHolder>& info) {
 Object Object::createFromHostObjectWithToken(Runtime& runtime, std::shared_ptr<HostObject> host,
                                              const void* typeToken) {
   v8::Local<v8::Object> object =
-      v8engine::hostObjectTemplate(runtime)->NewInstance(runtime.context()).ToLocalChecked();
+      v8engine::hostObjectTemplate(runtime, host->hasEnumerableProperties())->NewInstance(runtime.context()).ToLocalChecked();
   auto* holder = new v8engine::HostObjectHolder(runtime.state(), std::move(host), typeToken);
   v8engine::trackRuntimeAllocation(runtime.isolate(), holder);
   object->SetAlignedPointerInInternalField(
