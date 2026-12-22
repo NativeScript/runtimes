@@ -3548,8 +3548,9 @@ napi_status napi_unwrap(napi_env env, napi_value jsObject, void** result) {
 napi_status napi_remove_wrap(napi_env env, napi_value jsObject, void** result) {
   CHECK_ARG(env)
   CHECK_ARG(jsObject)
-  CHECK_ARG(result)
-  *result = NULL;
+  if (result != NULL) {
+    *result = NULL;
+  }
 
   JSValue jsValue = *((JSValue*)jsObject);
 
@@ -3572,16 +3573,14 @@ napi_status napi_remove_wrap(napi_env env, napi_value jsObject, void** result) {
   JSValue external = descriptor.value;
 
   if (JS_IsObject(external)) {
-    if (result) {
-      ExternalInfo* externalInfo =
-          (ExternalInfo*)JS_GetOpaque(external, env->runtime->externalClassId);
-      if (externalInfo) {
-        *result = externalInfo->data;
-      }
-      mi_free(externalInfo);
-      JS_SetOpaque(external, NULL);
-      JS_SetOpaque(jsValue, NULL);
+    ExternalInfo* externalInfo =
+        (ExternalInfo*)JS_GetOpaque(external, env->runtime->externalClassId);
+    if (externalInfo && result != NULL) {
+      *result = externalInfo->data;
     }
+    mi_free(externalInfo);
+    JS_SetOpaque(external, NULL);
+    JS_SetOpaque(jsValue, NULL);
 
     int status =
         JS_DeleteProperty(env->context, jsValue, env->atoms.napi_external, 0);

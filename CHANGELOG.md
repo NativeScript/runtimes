@@ -15,6 +15,7 @@
 
 ### Apple
 
+- Node-API on QuickJS: using an object after `__releaseNativeCounterpart` throws instead of crashing.
 - QuickJS + Node-API: fixed two startup crashes (creating a symbol without a description, and `napi_unwrap` returning engine data for objects that were never wrapped).
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
