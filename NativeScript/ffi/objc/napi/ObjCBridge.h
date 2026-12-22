@@ -167,6 +167,26 @@ class ObjCBridgeState {
 
   ObjCClass* getClass(napi_env env, MDSectionOffset offset);
 
+  inline bool findMetadataClassOffset(Class cls, MDSectionOffset* offset) {
+    auto find = mdClassesByPointer.find(cls);
+    if (find == mdClassesByPointer.end()) {
+      if (!resolvePendingMetadataClasses()) {
+        return false;
+      }
+      find = mdClassesByPointer.find(cls);
+      if (find == mdClassesByPointer.end()) {
+        return false;
+      }
+    }
+    *offset = find->second;
+    return true;
+  }
+
+  // Maps metadata classes whose image was not loaded when the class globals
+  // were registered. Only does work after another image has loaded since the
+  // last call. Returns whether any class was mapped.
+  bool resolvePendingMetadataClasses();
+
   ObjCProtocol* getProtocol(napi_env env, MDSectionOffset offset);
 
   Cif* getMethodCif(napi_env env, Method method);
@@ -181,6 +201,11 @@ class ObjCBridgeState {
                                JSObjectFinalizerContext* context);
   bool takeObjectFinalizer(JSObjectFinalizerContext* context);
 #endif
+
+  // Prototype for instances of cls carrying members of metadata-known
+  // protocols cls adopts only at runtime that basePrototype's chain lacks.
+  // Returns basePrototype when there are none.
+  napi_value runtimeProtocolPrototype(napi_env env, Class cls, napi_value basePrototype);
 
   napi_value getObject(napi_env env, id object, napi_value constructor,
                        ObjectOwnership ownership = kUnownedObject);
@@ -426,6 +451,7 @@ class ObjCBridgeState {
 
   void unregisterObject(id object) noexcept;
   bool unregisterObjectIfRefMatches(id object, napi_ref ref) noexcept;
+  bool releaseObjectWrapper(napi_env env, napi_value wrapper);
   void detachObject(id object) noexcept;
   void trackObject(id object) noexcept;
   bool isTrackedObjectAlive(id object) const noexcept;
@@ -961,6 +987,7 @@ class ObjCBridgeState {
   napi_ref referenceClass = nullptr;
   napi_ref functionReferenceClass = nullptr;
   napi_ref createNativeProxy = nullptr;
+  napi_ref proxyTargetSymbol = nullptr;
   napi_ref createFastEnumeratorIterator = nullptr;
   napi_ref transferOwnershipToNative = nullptr;
 #if defined(TARGET_ENGINE_HERMES)
@@ -972,9 +999,12 @@ class ObjCBridgeState {
   std::unordered_map<MDSectionOffset, ObjCProtocol*> protocols;
   std::unordered_map<Class, ObjCClass*> classesByPointer;
   std::unordered_map<Class, MDSectionOffset> mdClassesByPointer;
+  std::vector<std::pair<const char*, MDSectionOffset>> pendingMdClasses;
+  uint64_t pendingMdClassesImageGeneration = 0;
   std::unordered_map<Protocol*, MDSectionOffset> mdProtocolsByPointer;
   std::unordered_map<void*, id> nativeObjectsByBridgeWrapper;
   std::unordered_map<Class, napi_ref> constructorsByPointer;
+  std::unordered_map<Class, napi_ref> runtimeProtocolPrototypes;
   StructInfo* syntheticCGPointInfo = nullptr;
 
   std::unordered_map<std::string, Cif*> cifs;

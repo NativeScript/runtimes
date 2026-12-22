@@ -38,6 +38,20 @@ namespace tns {
 
         int GetOrCreateObjectId(jobject object);
 
+        jlong GetOrCreateObjectIdAndClass(jobject object);
+
+        static jint IdOf(jlong packed) {
+            return static_cast<jint>(packed);
+        }
+
+        static jint ClassIndexOf(jlong packed) {
+            return static_cast<jint>((packed >> 32) & 0x7fffffff);
+        }
+
+        napi_value GetOrCreateJSWrapper(jobject object);
+
+        napi_value CreateJSWrapper(jint javaObjectID, jint classIndex, jobject instance);
+
         napi_value GetJsObjectByJavaObject(int javaObjectID);
 
         napi_value
@@ -46,12 +60,20 @@ namespace tns {
         napi_value
         CreateJSWrapper(jint javaObjectID, const std::string &typeName, jobject instance);
 
+        napi_value CreateJSWrapper(jint javaObjectID, MetadataNode *node, jclass clazz);
+
         napi_value GetOrCreateProxy(jint javaObjectID, napi_value instance);
 
         napi_value GetOrCreateProxyWeak(jint javaObjectID, napi_value instance);
 
         void Link(napi_value object, uint32_t javaObjectID, jclass clazz,
-                  MetadataNode *node = nullptr);
+                  MetadataNode *node = nullptr, bool strongRef = true);
+
+        void LinkBuffer(napi_value object, jobject buffer, jclass clazz);
+
+        bool ReleaseIfCollected(int javaObjectID);
+
+        static constexpr int64_t kWrapperExternalCost = 1024;
 
         // Returns the class metadata stored on the per-instance JSInstanceInfo
         // (host proxy's, or the raw instance's wrap). Used by
@@ -106,6 +128,8 @@ namespace tns {
             // Per-instance class metadata. Under USE_HOST_OBJECT this replaces the
             // "#instance_metadata" property; reachable via GetInstanceNode.
             MetadataNode *node = nullptr;
+            // Set for wrappers held weakly: their finalizer releases the Java side.
+            bool weakWrapper = false;
         };
 
 #ifdef USE_HOST_OBJECT
@@ -166,6 +190,25 @@ namespace tns {
 
         static void JSObjectFinalizerCallback(napi_env env, void *finalizeData, void *finalizeHint);
 
+        static void JSObjectPostFinalizerCallback(napi_env env, void *finalizeData, void *finalizeHint);
+
+        struct ClassInfo {
+            MetadataNode *node = nullptr;
+            jclass clazz = nullptr;
+        };
+
+        ClassInfo ResolveClassInfo(jint classIndex, jobject instance);
+
+        void EnsureInstanceStrong(int javaObjectID);
+
+        void ReleaseCollectedWrapper(int javaObjectID);
+
+        void MarkInstanceWeak(int javaObjectID);
+
+        void FlushWeakIds();
+
+        static void FlushWeakIdsCallback(napi_env env, void *data, void *hint);
+
         static void
         JSObjectProxyFinalizerCallback(napi_env env, void *finalizeData, void *finalizeHint);
 
@@ -187,6 +230,10 @@ namespace tns {
         robin_hood::unordered_map<int, napi_ref> m_idToObject;
         robin_hood::unordered_set<int> m_weakObjectIds;
         robin_hood::unordered_set<int> m_markedAsWeakIds;
+        robin_hood::unordered_set<int> m_pendingWeakIds;
+
+        std::vector<ClassInfo> m_classInfos;
+        bool m_flushPosted = false;
 
         LRUCache<int, jweak> m_cache;
 
@@ -204,11 +251,13 @@ namespace tns {
 
         jmethodID GET_OR_CREATE_JAVA_OBJECT_ID_METHOD_ID;
 
-        jmethodID MAKE_INSTANCE_WEAK_BATCH_METHOD_ID;
+        jmethodID GET_OR_CREATE_JAVA_OBJECT_ID_AND_CLASS_METHOD_ID;
 
-        jmethodID MAKE_INSTANCE_WEAK_METHOD_ID;
+        jmethodID MAKE_INSTANCES_WEAK_METHOD_ID;
 
         jmethodID MAKE_INSTANCE_STRONG_METHOD_ID;
+
+        jmethodID RELEASE_IF_COLLECTED_METHOD_ID;
 
         napi_ref m_jsObjectCtor;
 

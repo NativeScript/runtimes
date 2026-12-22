@@ -89,10 +89,6 @@ FieldAccessor::GetJavaField(JsRuntime &rt, const JsValue &target, FieldCallbackD
                     result = jEnv.GetCharField(targetJavaObject, fieldId);
                 }
 
-                // The napi tree round-trips the jchar through a jstring and takes
-                // one byte of its UTF-8 form, which truncates anything outside
-                // ASCII. engine::String is UTF-8 only, so the transcode is
-                // explicit here and matches every other jchar path in this tree.
                 return ArgConverter::convertToJsString(rt, &result, 1);
             }
             case 'S': { // short
@@ -169,14 +165,7 @@ FieldAccessor::GetJavaField(JsRuntime &rt, const JsValue &target, FieldCallbackD
     if (isString) {
         fieldResult = ArgConverter::jstringToJsString(rt, (jstring) result);
     } else {
-        int javaObjectID = objectManager->GetOrCreateObjectId(result);
-        auto objectResult = objectManager->GetJsObjectByJavaObject(javaObjectID);
-
-        if (js_util::is_null_or_undefined(objectResult)) {
-            objectResult = objectManager->CreateJSWrapper(javaObjectID, fieldTypeName, result);
-        }
-
-        fieldResult = objectResult;
+        fieldResult = objectManager->GetOrCreateJSWrapper(result);
     }
     jEnv.DeleteLocalRef(result);
 

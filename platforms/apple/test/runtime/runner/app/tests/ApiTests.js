@@ -721,6 +721,64 @@ describe(module.id, function () {
             expect(() => __releaseNativeCounterpart(undefined)).toThrowError(getNotANativeWrapperRegex(undefined));
         });
 
+        it("throws when the released wrapper is used", function () {
+            if (!isFunction(global.__releaseNativeCounterpart)) {
+                pending("__releaseNativeCounterpart is not available in this runtime.");
+                return;
+            }
+
+            var p = TNSAllocLog.alloc().init();
+            __releaseNativeCounterpart(p);
+
+            expect(() => p.self()).toThrowError(/no native counterpart/);
+        });
+
+        it("does nothing when the wrapper is already released", function () {
+            if (!isFunction(global.__releaseNativeCounterpart)) {
+                pending("__releaseNativeCounterpart is not available in this runtime.");
+                return;
+            }
+
+            var p = TNSAllocLog.alloc().init();
+            __releaseNativeCounterpart(p);
+
+            expect(() => __releaseNativeCounterpart(p)).not.toThrow();
+            expect(TNSGetOutput()).toBe("TNSAllocLog initTNSAllocLog dealloc");
+        });
+
+        it("keeps a js derived instance usable from native code that still retains it", function () {
+            if (!isFunction(global.__releaseNativeCounterpart)) {
+                pending("__releaseNativeCounterpart is not available in this runtime.");
+                return;
+            }
+
+            var pings = 0;
+            var P = TNSAllocLog.extend({
+                ping: function () {
+                    pings++;
+                }
+            }, {
+                exposedMethods: { ping: { returns: interop.types.void, params: [] } }
+            });
+
+            var holder = NSMutableArray.alloc().init();
+            (function () {
+                var p = P.alloc().init();
+                holder.addObject(p);
+                __releaseNativeCounterpart(p);
+            }());
+            gc();
+
+            expect(TNSGetOutput()).toBe("TNSAllocLog init");
+            holder.makeObjectsPerformSelector("ping");
+            expect(pings).toBe(1);
+            var again = holder.objectAtIndex(0);
+            expect(again instanceof P).toBe(true);
+            holder.removeAllObjects();
+            __releaseNativeCounterpart(again);
+            expect(TNSGetOutput()).toBe("TNSAllocLog initTNSAllocLog dealloc");
+        });
+
         // it("sets object to nil", function () {
         //     var arr = NSArray.arrayWithArray([1,2,3]);
         //     expect(arr.count).toBe(3);

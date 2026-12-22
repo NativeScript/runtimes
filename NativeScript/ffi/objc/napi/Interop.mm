@@ -2209,8 +2209,9 @@ FunctionReference::~FunctionReference() {
 
 void* FunctionReference::getFunctionPointer(MDSectionOffset offset, bool isBlock) {
   if (closure == nullptr) {
-    closure = std::make_shared<Closure>(env, ObjCBridgeState::InstanceData(env)->metadata, offset,
-                                        isBlock);
+    closure = std::shared_ptr<Closure>(
+        new Closure(env, ObjCBridgeState::InstanceData(env)->metadata, offset, isBlock),
+        [](Closure* closure) { closure->release(); });
     closure->func = ref;
   }
 

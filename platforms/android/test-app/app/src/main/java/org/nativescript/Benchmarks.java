@@ -82,4 +82,72 @@ public class Benchmarks {
     public static void invokeCallback(BenchmarkCallback callback) {
         callback.onCallback();
     }
+
+    public int add(int a, int b) {
+        return a + b;
+    }
+
+    public int getInt() {
+        return IntFieldInstance;
+    }
+
+    public Benchmarks self() {
+        return this;
+    }
+
+    public static Benchmarks returnNewObject() {
+        return new Benchmarks();
+    }
+
+    public static char returnChar() {
+        return '\u00e9';
+    }
+
+    public static int sumInts(int[] values) {
+        int sum = 0;
+        for (int value : values) {
+            sum += value;
+        }
+        return sum;
+    }
+
+    public static double sumDoubles(double[] values) {
+        double sum = 0;
+        for (double value : values) {
+            sum += value;
+        }
+        return sum;
+    }
+
+    public static int invokeIntCallback(BenchmarkCallback callback) {
+        return callback.onInts(1, 2);
+    }
+
+    public static void invokeStringCallback(BenchmarkCallback callback) {
+        callback.onString("hello");
+    }
+
+    private static final java.nio.ByteBuffer DIRECT_BUFFER = java.nio.ByteBuffer.allocateDirect(1024);
+
+    private static final java.nio.ByteBuffer HEAP_BUFFER = java.nio.ByteBuffer.allocate(1024);
+
+    public static java.nio.ByteBuffer returnDirectBuffer() {
+        return DIRECT_BUFFER;
+    }
+
+    public static java.nio.ByteBuffer returnHeapBuffer() {
+        return HEAP_BUFFER;
+    }
+
+    public static int invokeThrowingCallback(BenchmarkCallback callback, int count) {
+        int failures = 0;
+        for (int i = 0; i < count; i++) {
+            try {
+                callback.onCallback();
+            } catch (Throwable t) {
+                failures++;
+            }
+        }
+        return failures;
+    }
 }

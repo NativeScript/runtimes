@@ -138,6 +138,7 @@ void transferOwnershipToNative(napi_env env, napi_value value, id object) {
 
 namespace {
 constexpr const char* kNativePointerProperty = "__ns_native_ptr";
+constexpr napi_type_tag kReleasedWrapperTypeTag = {0x6e73726c736477ULL, 0x8a1f3c5e7b2d4f60ULL};
 
 napi_value findConstructorForClassObject(napi_env env, ObjCBridgeState* bridgeState, Class cls,
                                          napi_value fallback = nullptr) {
@@ -158,9 +159,9 @@ napi_value findConstructorForClassObject(napi_env env, ObjCBridgeState* bridgeSt
     }
   }
 
-  auto metadataClass = bridgeState->mdClassesByPointer.find(cls);
-  if (metadataClass != bridgeState->mdClassesByPointer.end()) {
-    auto bridgedMetadataClass = bridgeState->getClass(env, metadataClass->second);
+  MDSectionOffset metadataOffset = MD_SECTION_OFFSET_NULL;
+  if (bridgeState->findMetadataClassOffset(cls, &metadataOffset)) {
+    auto bridgedMetadataClass = bridgeState->getClass(env, metadataOffset);
     if (bridgedMetadataClass != nullptr) {
       return get_ref_value(env, bridgedMetadataClass->constructor);
     }
@@ -184,8 +185,55 @@ napi_value findConstructorForClassObject(napi_env env, ObjCBridgeState* bridgeSt
 }
 }  // namespace
 
+napi_value JS_releaseNativeCounterpart(napi_env env, napi_callback_info cbinfo) {
+  size_t argc = 1;
+  napi_value arg = nullptr;
+  napi_get_cb_info(env, cbinfo, &argc, &arg, nullptr, nullptr);
+
+  if (argc != 1) {
+    std::string message =
+        "Actual arguments count: \"" + std::to_string(argc) + "\". Expected: \"1\".";
+    napi_throw_error(env, nullptr, message.c_str());
+    return nullptr;
+  }
+
+  auto bridgeState = ObjCBridgeState::InstanceData(env);
+  if (bridgeState != nullptr && bridgeState->releaseObjectWrapper(env, arg)) {
+    return nullptr;
+  }
+
+  // Releasing an already released wrapper is a no-op, as on Android.
+  napi_valuetype argType = napi_undefined;
+  bool released = false;
+  if (napi_typeof(env, arg, &argType) == napi_ok && argType == napi_object &&
+      napi_check_object_type_tag(env, arg, &kReleasedWrapperTypeTag, &released) == napi_ok &&
+      released) {
+    return nullptr;
+  }
+
+  std::string description = "<value>";
+  napi_value coerced = nullptr;
+  size_t length = 0;
+  if (napi_coerce_to_string(env, arg, &coerced) == napi_ok &&
+      napi_get_value_string_utf8(env, coerced, nullptr, 0, &length) == napi_ok) {
+    description.resize(length + 1);
+    napi_get_value_string_utf8(env, coerced, description.data(), length + 1, &length);
+    description.resize(length);
+  } else {
+    bool hasException = false;
+    napi_value exception = nullptr;
+    if (napi_is_exception_pending(env, &hasException) == napi_ok && hasException) {
+      napi_get_and_clear_last_exception(env, &exception);
+    }
+  }
+
+  std::string message = description + " is an object which is not a native wrapper.";
+  napi_throw_error(env, nullptr, message.c_str());
+  return nullptr;
+}
+
 const char* nativeObjectProxySource = R"(
-  (function (object, isArray, transferOwnershipToNative) {
+  (function (object, isArray, transferOwnershipToNative, targetSymbol) {
     let isTransfered = false;
     const boundMethods = Object.create(null);
     let objectAtIndexMethod;
@@ -225,6 +273,10 @@ const char* nativeObjectProxySource = R"(
 
     return new Proxy(object, {
       get (target, name, receiver) {
+        if (name === targetSymbol) {
+          return target;
+        }
+
         if (name === "superclass" && typeof target.class === "function") {
           return target.class().superclass();
         }
@@ -398,6 +450,10 @@ void initProxyFactory(napi_env env, ObjCBridgeState* state) {
   napi_run_script(env, script, &result);
   state->createNativeProxy = make_ref(env, result);
 
+  napi_value targetSymbol;
+  napi_create_symbol(env, nullptr, &targetSymbol);
+  state->proxyTargetSymbol = make_ref(env, targetSymbol);
+
   napi_value transferOwnershipToNative;
   napi_create_function(env, "transferOwnershipToNative", NAPI_AUTO_LENGTH,
                        JS_transferOwnershipToNative, nullptr, &transferOwnershipToNative);
@@ -495,6 +551,11 @@ napi_value ObjCBridgeState::getObject(napi_env env, id obj, napi_value construct
   NAPI_GUARD(napi_get_named_property(env, resolvedConstructor, "prototype", &prototype)) {
     NAPI_THROW_LAST_ERROR
     return nullptr;
+  }
+  auto bridgedClass = classesByPointer.find(cls);
+  if (bridgedClass == classesByPointer.end() ||
+      bridgedClass->second->metadataOffset != MD_SECTION_OFFSET_NULL) {
+    prototype = runtimeProtocolPrototype(env, cls, prototype);
   }
 
   NAPI_GUARD(napi_create_object(env, &result)) {
@@ -648,9 +709,9 @@ napi_value findConstructorForObject(napi_env env, ObjCBridgeState* bridgeState, 
 
   // Look up if there is a metadata-defined class
   {
-    auto find = bridgeState->mdClassesByPointer.find(cls);
-    if (find != bridgeState->mdClassesByPointer.end()) {
-      auto cls = bridgeState->getClass(env, find->second);
+    MDSectionOffset metadataOffset = MD_SECTION_OFFSET_NULL;
+    if (bridgeState->findMetadataClassOffset(cls, &metadataOffset)) {
+      auto cls = bridgeState->getClass(env, metadataOffset);
       return get_ref_value(env, cls->constructor);
     }
   }
@@ -705,6 +766,97 @@ napi_value findConstructorForObject(napi_env env, ObjCBridgeState* bridgeState, 
   return nullptr;
 }
 
+// Conformance declared outside a public header (a class extension, a
+// category, or a private class implementing a public protocol) is invisible
+// to metadata but real at runtime. Those protocols' members go on a per-class
+// prototype below the resolved one, limited to names its chain lacks, so
+// metadata-declared members always win and complete classes are unaffected.
+napi_value ObjCBridgeState::runtimeProtocolPrototype(napi_env env, Class cls,
+                                                     napi_value basePrototype) {
+  auto cached = runtimeProtocolPrototypes.find(cls);
+  if (cached != runtimeProtocolPrototypes.end()) {
+    return cached->second != nullptr ? get_ref_value(env, cached->second) : basePrototype;
+  }
+  runtimeProtocolPrototypes[cls] = nullptr;
+
+  std::vector<ObjCProtocol*> protocols;
+  std::unordered_set<Protocol*> visited;
+  std::function<void(Protocol*)> visit = [&](Protocol* protocol) {
+    if (protocol == nullptr || !visited.insert(protocol).second) {
+      return;
+    }
+    auto find = mdProtocolsByPointer.find(protocol);
+    if (find != mdProtocolsByPointer.end()) {
+      if (auto bridged = getProtocol(env, find->second)) {
+        protocols.push_back(bridged);
+      }
+    }
+    unsigned int count = 0;
+    Protocol* __unsafe_unretained* inherited = protocol_copyProtocolList(protocol, &count);
+    for (unsigned int i = 0; i < count; i++) {
+      visit(inherited[i]);
+    }
+    free(inherited);
+  };
+  for (Class current = cls; current != nil; current = class_getSuperclass(current)) {
+    unsigned int count = 0;
+    Protocol* __unsafe_unretained* adopted = class_copyProtocolList(current, &count);
+    for (unsigned int i = 0; i < count; i++) {
+      visit(adopted[i]);
+    }
+    free(adopted);
+  }
+  if (protocols.empty()) {
+    return basePrototype;
+  }
+
+  napi_value holder = nullptr;
+  napi_value prototype = nullptr;
+  if (napi_define_class(env, class_getName(cls), NAPI_AUTO_LENGTH, ObjCProtocol::jsConstructor,
+                        nullptr, 0, nullptr, &holder) != napi_ok ||
+      napi_get_named_property(env, holder, "prototype", &prototype) != napi_ok) {
+    return basePrototype;
+  }
+  for (auto protocol : protocols) {
+    ObjCClassMember::defineMembers(env, protocol->members, protocol->membersOffset, holder);
+  }
+
+  napi_value names = nullptr;
+  uint32_t length = 0;
+  if (napi_get_all_property_names(env, prototype, napi_key_own_only, napi_key_skip_symbols,
+                                  napi_key_numbers_to_strings, &names) != napi_ok ||
+      napi_get_array_length(env, names, &length) != napi_ok) {
+    return basePrototype;
+  }
+  uint32_t added = 0;
+  for (uint32_t i = 0; i < length; i++) {
+    napi_value name = nullptr;
+    napi_get_element(env, names, i, &name);
+    bool inherited = false;
+    napi_has_property(env, basePrototype, name, &inherited);
+    if (inherited) {
+      napi_delete_property(env, prototype, name, nullptr);
+    } else {
+      added++;
+    }
+  }
+  if (added == 0) {
+    return basePrototype;
+  }
+
+  napi_value global = nullptr, object = nullptr, setPrototypeOf = nullptr;
+  napi_get_global(env, &global);
+  napi_get_named_property(env, global, "Object", &object);
+  napi_get_named_property(env, object, "setPrototypeOf", &setPrototypeOf);
+  napi_value argv[2] = {prototype, basePrototype};
+  if (napi_call_function(env, object, setPrototypeOf, 2, argv, nullptr) != napi_ok) {
+    return basePrototype;
+  }
+
+  runtimeProtocolPrototypes[cls] = make_ref(env, prototype);
+  return prototype;
+}
+
 // Get a napi_value for an Objective-C object, creating it if it doesn't exist.
 // Here we also ensure that the native object always points to the same
 // JS object, this makes sure that we only ever finalize it once.
@@ -737,17 +889,17 @@ napi_value ObjCBridgeState::getObject(napi_env env, id obj, ObjectOwnership owne
     return get_ref_value(env, findClass->second->constructor);
   }
 
-  auto mdFindClassByPointer = mdClassesByPointer.find((Class)obj);
-  if (mdFindClassByPointer != mdClassesByPointer.end()) {
-    auto bridgedClass = getClass(env, mdFindClassByPointer->second);
+  MDSectionOffset classObjectOffset = MD_SECTION_OFFSET_NULL;
+  if (findMetadataClassOffset((Class)obj, &classObjectOffset)) {
+    auto bridgedClass = getClass(env, classObjectOffset);
     return bridgedClass != nullptr ? get_ref_value(env, bridgedClass->constructor) : nullptr;
   }
 
   auto cls = objectClass;
 
-  auto mdFindByPointer = mdClassesByPointer.find(cls);
-  if (mdFindByPointer != mdClassesByPointer.end()) {
-    classOffset = mdFindByPointer->second;
+  MDSectionOffset metadataOffset = MD_SECTION_OFFSET_NULL;
+  if (findMetadataClassOffset(cls, &metadataOffset)) {
+    classOffset = metadataOffset;
   }
 
   auto findByPointer = classesByPointer.find(cls);
@@ -807,6 +959,59 @@ bool ObjCBridgeState::unregisterObjectIfRefMatches(id object, napi_ref ref) noex
 
   removeRecentObjectWrapper(env, object);
   removeCachedHandleObject(env, (void*)object);
+  [object release];
+  return true;
+}
+
+bool ObjCBridgeState::releaseObjectWrapper(napi_env env, napi_value wrapper) {
+  // Pointers, references and class constructors are napi-wrapped too, so the
+  // unwrapped value is only treated as an id once objectRefs vouches for it.
+  void* wrapped = nullptr;
+  napi_ref ref = nullptr;
+  if (napi_unwrap(env, wrapper, &wrapped) == napi_ok && wrapped != nullptr) {
+    std::lock_guard<std::mutex> lock(objectRefsMutex);
+    auto it = objectRefs.find((id)wrapped);
+    if (it != objectRefs.end()) {
+      ref = it->second;
+    }
+  }
+
+  bool isRegisteredWrapper = false;
+  napi_value registered = ref != nullptr ? get_ref_value(env, ref) : nullptr;
+  if (registered == nullptr ||
+      napi_strict_equals(env, registered, wrapper, &isRegisteredWrapper) != napi_ok ||
+      !isRegisteredWrapper) {
+    return false;
+  }
+
+  id object = (id)wrapped;
+  if (takeObjectRef(object, ref) == nullptr) {
+    return false;
+  }
+
+  detachObject(object);
+  objc_setAssociatedObject(object, JSWrapperObjectAssociationKey, nil,
+                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+  // Without its wrap and native pointer the wrapper no longer resolves to the
+  // object, so later use throws instead of reaching freed memory.
+  napi_remove_wrap(env, wrapper, nullptr);
+  // Proxied wrappers forward method calls to their target, which carries its
+  // own wrap of the same object.
+  napi_value proxyTarget = nullptr;
+  napi_valuetype proxyTargetType = napi_undefined;
+  if (napi_get_property(env, wrapper, get_ref_value(env, proxyTargetSymbol), &proxyTarget) ==
+          napi_ok &&
+      napi_typeof(env, proxyTarget, &proxyTargetType) == napi_ok &&
+      proxyTargetType == napi_object) {
+    napi_remove_wrap(env, proxyTarget, nullptr);
+  }
+
+  napi_value releasedPointer = nullptr;
+  napi_get_null(env, &releasedPointer);
+  napi_set_named_property(env, wrapper, kNativePointerProperty, releasedPointer);
+  napi_type_tag_object(env, wrapper, &kReleasedWrapperTypeTag);
+
   [object release];
   return true;
 }

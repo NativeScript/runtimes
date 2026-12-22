@@ -39,17 +39,21 @@ ObjectManager::ObjectManager(jobject javaRuntimeObject) :
                                                              "(Ljava/lang/Object;)I");
     assert(GET_OR_CREATE_JAVA_OBJECT_ID_METHOD_ID != nullptr);
 
-    MAKE_INSTANCE_WEAK_METHOD_ID = env.GetMethodID(runtimeClass, "makeInstanceWeak",
-                                                   "(I)V");
-    assert(MAKE_INSTANCE_WEAK_METHOD_ID != nullptr);
+    GET_OR_CREATE_JAVA_OBJECT_ID_AND_CLASS_METHOD_ID = env.GetMethodID(runtimeClass,
+                                                                       "getOrCreateJavaObjectIDAndClass",
+                                                                       "(Ljava/lang/Object;)J");
+    assert(GET_OR_CREATE_JAVA_OBJECT_ID_AND_CLASS_METHOD_ID != nullptr);
 
-    MAKE_INSTANCE_WEAK_BATCH_METHOD_ID = env.GetMethodID(runtimeClass, "makeInstanceWeak",
-                                                         "(Ljava/nio/ByteBuffer;IZ)V");
-    assert(MAKE_INSTANCE_WEAK_BATCH_METHOD_ID != nullptr);
+    MAKE_INSTANCES_WEAK_METHOD_ID = env.GetMethodID(runtimeClass, "makeInstancesWeak",
+                                                    "([II)V");
+    assert(MAKE_INSTANCES_WEAK_METHOD_ID != nullptr);
 
     MAKE_INSTANCE_STRONG_METHOD_ID = env.GetMethodID(runtimeClass, "makeInstanceStrong",
                                                      "(I)V");
     assert(MAKE_INSTANCE_STRONG_METHOD_ID != nullptr);
+
+    RELEASE_IF_COLLECTED_METHOD_ID = env.GetMethodID(runtimeClass, "releaseIfCollected", "(I)Z");
+    assert(RELEASE_IF_COLLECTED_METHOD_ID != nullptr);
 
     JAVA_LANG_CLASS = env.FindClass("java/lang/Class");
     assert(JAVA_LANG_CLASS != nullptr);
@@ -96,6 +100,13 @@ void ObjectManager::OnDisposeEnv() {
     // Its destructor leaves the weak global refs alive, and the process-wide
     // weak reference table is finite.
     m_cache.clear();
+
+    for (auto &info: m_classInfos) {
+        if (info.clazz != nullptr) {
+            jEnv.DeleteGlobalRef(info.clazz);
+        }
+    }
+    m_classInfos.clear();
 }
 
 napi_value ObjectManager::GetOrCreateProxyWeak(jint javaObjectID, napi_value instance) {
@@ -199,15 +210,7 @@ napi_value ObjectManager::GetOrCreateProxy(jint javaObjectID, napi_value instanc
 
 #endif
 
-    auto javaObjectIdFound = m_weakObjectIds.find(javaObjectID);
-    if (javaObjectIdFound != m_weakObjectIds.end()) {
-        m_weakObjectIds.erase(javaObjectID);
-        JEnv jenv;
-        jenv.CallVoidMethod(m_javaRuntimeObject,
-                            MAKE_INSTANCE_STRONG_METHOD_ID,
-                            javaObjectID);
-        DEBUG_WRITE("Making instance strong: %d", javaObjectID);
-    }
+    EnsureInstanceStrong(javaObjectID);
 
     m_idToProxy.emplace(javaObjectID, napi_util::make_ref(m_env, proxy, 0));
 
@@ -649,16 +652,7 @@ void ObjectManager::HostObjectProxyPostFinalizer(napi_env env, void *data,
     // instance weak on collection (the old JSObjectProxyFinalizerCallback role).
     if (proxy->isPrimary && proxy->instanceInfo) {
         if (!destroying) {
-            auto objManager = rt->GetObjectManager();
-            auto javaObjectID = proxy->instanceInfo->JavaObjectID;
-            if (objManager->m_weakObjectIds.find(javaObjectID) ==
-                objManager->m_weakObjectIds.end()) {
-                objManager->m_weakObjectIds.emplace(javaObjectID);
-                JEnv jEnv;
-                jEnv.CallVoidMethod(objManager->m_javaRuntimeObject,
-                                    objManager->MAKE_INSTANCE_WEAK_METHOD_ID,
-                                    javaObjectID);
-            }
+            rt->GetObjectManager()->MarkInstanceWeak(proxy->instanceInfo->JavaObjectID);
         }
         delete proxy->instanceInfo;
     }
@@ -791,6 +785,35 @@ int ObjectManager::GetOrCreateObjectId(jobject object) {
     return javaObjectID;
 }
 
+jlong ObjectManager::GetOrCreateObjectIdAndClass(jobject object) {
+    JEnv env;
+    return env.CallLongMethod(m_javaRuntimeObject, GET_OR_CREATE_JAVA_OBJECT_ID_AND_CLASS_METHOD_ID,
+                              object);
+}
+
+napi_value ObjectManager::GetOrCreateJSWrapper(jobject object) {
+    jlong packed = GetOrCreateObjectIdAndClass(object);
+    napi_value wrapper = GetJsObjectByJavaObject(IdOf(packed));
+    if (!napi_util::is_null_or_undefined(m_env, wrapper)) {
+        return wrapper;
+    }
+    return CreateJSWrapper(IdOf(packed), ClassIndexOf(packed), object);
+}
+
+ObjectManager::ClassInfo ObjectManager::ResolveClassInfo(jint classIndex, jobject instance) {
+    if (static_cast<size_t>(classIndex) >= m_classInfos.size()) {
+        m_classInfos.resize(classIndex + 1);
+    }
+    ClassInfo &info = m_classInfos[classIndex];
+    if (info.node == nullptr) {
+        JEnv env;
+        JniLocalRef clazz(env.GetObjectClass(instance));
+        info.node = MetadataNode::GetOrCreate(GetClassName((jclass) clazz));
+        info.clazz = (jclass) env.NewGlobalRef(clazz);
+    }
+    return info;
+}
+
 napi_value ObjectManager::GetJsObjectByJavaObject(int javaObjectID) {
     auto it = m_idToObject.find(javaObjectID);
     if (it == m_idToObject.end()) {
@@ -799,6 +822,15 @@ napi_value ObjectManager::GetJsObjectByJavaObject(int javaObjectID) {
 
     napi_value instance = napi_util::get_ref_value(m_env, it->second);
     if (napi_util::is_null_or_undefined(m_env, instance)) return nullptr;
+
+    auto proxyIt = m_idToProxy.find(javaObjectID);
+    if (proxyIt != m_idToProxy.end() && proxyIt->second != nullptr) {
+        napi_value proxy = napi_util::get_ref_value(m_env, proxyIt->second);
+        if (!napi_util::is_null_or_undefined(m_env, proxy)) return proxy;
+    }
+
+    MetadataNode *node = GetInstanceNode(instance);
+    if (node == nullptr || !node->isArray()) return instance;
     return GetOrCreateProxy(javaObjectID, instance);
 }
 
@@ -816,38 +848,90 @@ ObjectManager::CreateJSWrapper(jint javaObjectID, const std::string &typeName, j
     return CreateJSWrapperHelper(javaObjectID, typeName, clazz);
 }
 
+napi_value ObjectManager::CreateJSWrapper(jint javaObjectID, jint classIndex, jobject instance) {
+    if (classIndex <= 0) {
+        return CreateJSWrapper(javaObjectID, std::string(), instance);
+    }
+    ClassInfo info = ResolveClassInfo(classIndex, instance);
+    return CreateJSWrapper(javaObjectID, info.node, info.clazz);
+}
+
 napi_value
 ObjectManager::CreateJSWrapperHelper(jint javaObjectID, const std::string &typeName, jclass clazz) {
-    napi_status status;
     auto className = (clazz != nullptr) ? GetClassName(clazz) : typeName;
 
     auto node = MetadataNode::GetOrCreate(className);
+    // Reuse the class we already resolved via GetObjectClass on the instance
+    // path instead of re-resolving it with a JNI FindClass. The class is only
+    // stored on JSInstanceInfo::ObjectClazz, which nothing on this path reads,
+    // so a fresh FindClass is pure overhead; only fall back to it for the
+    // typeName-only overload where no instance class was available.
+    jclass linkClazz = clazz;
+    if (linkClazz == nullptr) {
+        JEnv jenv;
+        linkClazz = jenv.FindClass(className);
+    }
+    return CreateJSWrapper(javaObjectID, node, linkClazz);
+}
+
+napi_value ObjectManager::CreateJSWrapper(jint javaObjectID, MetadataNode *node, jclass clazz) {
+    napi_status status;
     napi_value proxy = nullptr;
     napi_value jsWrapper = node->CreateJSWrapper(m_env, this);
     if (jsWrapper != nullptr) {
-        // Reuse the class we already resolved via GetObjectClass on the instance
-        // path instead of re-resolving it with a JNI FindClass. The class is only
-        // stored on JSInstanceInfo::ObjectClazz, which nothing on this path reads,
-        // so a fresh FindClass is pure overhead; only fall back to it for the
-        // typeName-only overload where no instance class was available.
-        jclass linkClazz = clazz;
-        if (linkClazz == nullptr) {
-            JEnv jenv;
-            linkClazz = jenv.FindClass(className);
-        }
-        Link(jsWrapper, javaObjectID, linkClazz, node);
+        Link(jsWrapper, javaObjectID, clazz, node, /*strongRef*/ false);
+        EnsureInstanceStrong(javaObjectID);
         if (node->isArray()) {
             NAPI_GUARD(napi_set_named_property(m_env, jsWrapper, "__is__javaArray",
                                     napi_util::get_true(m_env))) {}
+            proxy = GetOrCreateProxy(javaObjectID, jsWrapper);
+        } else {
+            proxy = jsWrapper;
         }
-        proxy = GetOrCreateProxy(javaObjectID, jsWrapper);
     }
 
     return proxy;
 }
 
+void ObjectManager::MarkInstanceWeak(int javaObjectID) {
+    if (!m_weakObjectIds.emplace(javaObjectID).second) return;
+    m_pendingWeakIds.insert(javaObjectID);
+    if (m_flushPosted) return;
+    m_flushPosted = true;
+    Runtime::PostFinalizer(m_env, FlushWeakIdsCallback, nullptr, nullptr);
+}
+
+void ObjectManager::FlushWeakIdsCallback(napi_env env, void *, void *) {
+    auto rt = Runtime::GetRuntimeUnchecked(env);
+    if (rt == nullptr || rt->is_destroying) return;
+    rt->GetObjectManager()->FlushWeakIds();
+}
+
+void ObjectManager::FlushWeakIds() {
+    m_flushPosted = false;
+    if (m_pendingWeakIds.empty()) return;
+
+    JEnv jenv;
+    jsize count = static_cast<jsize>(m_pendingWeakIds.size());
+    JniLocalRef ids(jenv.NewIntArray(count));
+    std::vector<jint> buffer(m_pendingWeakIds.begin(), m_pendingWeakIds.end());
+    m_pendingWeakIds.clear();
+    jenv.SetIntArrayRegion(ids, 0, count, buffer.data());
+    jenv.CallVoidMethod(m_javaRuntimeObject, MAKE_INSTANCES_WEAK_METHOD_ID, (jintArray) ids, count);
+}
+
+void ObjectManager::EnsureInstanceStrong(int javaObjectID) {
+    auto it = m_weakObjectIds.find(javaObjectID);
+    if (it == m_weakObjectIds.end()) return;
+    m_weakObjectIds.erase(it);
+    if (m_pendingWeakIds.erase(javaObjectID) != 0) return;
+    JEnv jenv;
+    jenv.CallVoidMethod(m_javaRuntimeObject, MAKE_INSTANCE_STRONG_METHOD_ID, javaObjectID);
+    DEBUG_WRITE("Making instance strong: %d", javaObjectID);
+}
+
 void ObjectManager::Link(napi_value object, uint32_t javaObjectID, jclass clazz,
-                         MetadataNode *node) {
+                         MetadataNode *node, bool strongRef) {
     if (!IsRuntimeJsObject(object)) {
         std::string errMsg("Trying to link invalid 'this' to a Java object");
         throw NativeScriptException(errMsg);
@@ -858,8 +942,14 @@ void ObjectManager::Link(napi_value object, uint32_t javaObjectID, jclass clazz,
     napi_status status;
     auto jsInstanceInfo = new JSInstanceInfo(javaObjectID, clazz);
     jsInstanceInfo->node = node;
+    jsInstanceInfo->weakWrapper = !strongRef;
 
-    napi_ref objectHandle = napi_util::make_ref(m_env, object, 1);
+    napi_ref objectHandle = napi_util::make_ref(m_env, object, strongRef ? 1 : 0);
+
+    if (!strongRef) {
+        int64_t externalMemory = 0;
+        js_adjust_external_memory(m_env, kWrapperExternalCost, &externalMemory);
+    }
 
     napi_value jsInfo;
     NAPI_GUARD(napi_create_external(m_env, jsInstanceInfo, JSObjectFinalizerCallback, jsInstanceInfo, &jsInfo)) {}
@@ -869,7 +959,54 @@ void ObjectManager::Link(napi_value object, uint32_t javaObjectID, jclass clazz,
     NAPI_GUARD(napi_wrap(m_env, object, jsInstanceInfo, [](napi_env env, void *data, void *hint) {}, jsInstanceInfo,
               nullptr)) {}
 
-    m_idToObject.emplace(javaObjectID, objectHandle);
+    auto existing = m_idToObject.find(javaObjectID);
+    if (existing != m_idToObject.end()) {
+        NAPI_GUARD(napi_delete_reference(m_env, existing->second)) {}
+        existing->second = objectHandle;
+    } else {
+        m_idToObject.emplace(javaObjectID, objectHandle);
+    }
+}
+
+void ObjectManager::LinkBuffer(napi_value object, jobject buffer, jclass clazz) {
+    int id = GetOrCreateObjectId(buffer);
+    MarkObject(m_env, object);
+    napi_remove_wrap(m_env, object, nullptr);
+    Link(object, id, clazz);
+    MarkInstanceWeak(id);
+}
+
+bool ObjectManager::ReleaseIfCollected(int javaObjectID) {
+    JEnv env;
+    if (env.CallBooleanMethod(m_javaRuntimeObject, RELEASE_IF_COLLECTED_METHOD_ID,
+                              javaObjectID) != JNI_TRUE) {
+        return false;
+    }
+    ReleaseCollectedWrapper(javaObjectID);
+    return true;
+}
+
+void ObjectManager::ReleaseCollectedWrapper(int javaObjectID) {
+    napi_status status;
+    m_weakObjectIds.erase(javaObjectID);
+    m_pendingWeakIds.erase(javaObjectID);
+
+    auto proxy = m_idToProxy.find(javaObjectID);
+    if (proxy != m_idToProxy.end()) {
+        NAPI_GUARD(napi_delete_reference(m_env, proxy->second)) {}
+        m_idToProxy.erase(proxy);
+    }
+
+    auto object = m_idToObject.find(javaObjectID);
+    if (object != m_idToObject.end()) {
+        NAPI_GUARD(napi_delete_reference(m_env, object->second)) {}
+        m_idToObject.erase(object);
+    }
+
+    auto rt = Runtime::GetRuntimeUnchecked(m_env);
+    if (rt && !rt->is_destroying) {
+        rt->js_method_cache->cleanupObject(javaObjectID);
+    }
 }
 
 bool ObjectManager::CloneLink(napi_value src, napi_value dest) {
@@ -918,6 +1055,34 @@ ObjectManager::JSObjectFinalizerCallback(napi_env env, void *finalizeData, void 
     #endif
 
     DEBUG_WRITE("JS Object finalizer called for object id: %d", data->JavaObjectID);
+    Runtime::PostFinalizer(env, JSObjectPostFinalizerCallback, data, nullptr);
+}
+
+void ObjectManager::JSObjectPostFinalizerCallback(napi_env env, void *finalizeData, void *) {
+    napi_status status;
+    auto data = reinterpret_cast<JSInstanceInfo *>(finalizeData);
+    if (data == nullptr) return;
+
+    auto rt = Runtime::GetRuntimeUnchecked(env);
+    if (data->weakWrapper && rt && !rt->is_destroying) {
+        int64_t externalMemory = 0;
+        js_adjust_external_memory(env, -kWrapperExternalCost, &externalMemory);
+
+        auto objManager = rt->GetObjectManager();
+        auto it = objManager->m_idToObject.find(data->JavaObjectID);
+        bool replaced = false;
+        if (it != objManager->m_idToObject.end()) {
+            napi_value current = napi_util::get_ref_value(env, it->second);
+            replaced = !napi_util::is_null_or_undefined(env, current);
+            if (!replaced) {
+                NAPI_GUARD(napi_delete_reference(env, it->second)) {}
+                objManager->m_idToObject.erase(it);
+            }
+        }
+        if (!replaced) {
+            objManager->MarkInstanceWeak(data->JavaObjectID);
+        }
+    }
     delete data;
 }
 
@@ -935,18 +1100,8 @@ void ObjectManager::JSObjectProxyFinalizerCallback(napi_env env, void *finalizeD
     auto rt = Runtime::GetRuntimeUnchecked(env);
     if (rt && !rt->is_destroying) {
 
-        auto objManager = rt->GetObjectManager();
-        auto itFound = objManager->m_weakObjectIds.find(state->JavaObjectID);
-
         DEBUG_WRITE("JS Proxy finalizer called for object id: %d", state->JavaObjectID);
-        if (itFound == objManager->m_weakObjectIds.end()) {
-            objManager->m_weakObjectIds.emplace(state->JavaObjectID);
-            JEnv jEnv;
-            jEnv.CallVoidMethod(objManager->m_javaRuntimeObject,
-                                objManager->MAKE_INSTANCE_WEAK_METHOD_ID,
-                                state->JavaObjectID);
-
-        }
+        rt->GetObjectManager()->MarkInstanceWeak(state->JavaObjectID);
     }
     delete state;
 }
@@ -1021,13 +1176,8 @@ void ObjectManager::ReleaseObjectNow(napi_env env, int javaObjectId) {
     if (!rt || rt->is_destroying) return;
     ObjectManager *objMgr = rt->GetObjectManager();
 
-    auto itFound = objMgr->m_weakObjectIds.find(javaObjectId);
-    if (itFound == objMgr->m_weakObjectIds.end()) {
-        JEnv jEnv;
-        jEnv.CallVoidMethod(objMgr->m_javaRuntimeObject, objMgr->MAKE_INSTANCE_WEAK_METHOD_ID,
-                            javaObjectId);
-        objMgr->m_weakObjectIds.emplace(javaObjectId);
-    }
+    objMgr->MarkInstanceWeak(javaObjectId);
+    objMgr->FlushWeakIds();
 
     auto found = objMgr->m_idToProxy.find(javaObjectId);
     if (found != objMgr->m_idToProxy.end()) {

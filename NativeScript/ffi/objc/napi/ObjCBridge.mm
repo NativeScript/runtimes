@@ -18,6 +18,9 @@
 #include "js_native_api.h"
 #include "js_native_api_types.h"
 #include "node_api_util.h"
+#ifndef ENABLE_JS_RUNTIME
+#include "CallbackThreading.h"
+#endif
 
 #import <Foundation/Foundation.h>
 
@@ -936,6 +939,11 @@ ObjCBridgeState::~ObjCBridgeState() {
   }
   constructorsByPointer.clear();
 
+  for (auto& pair : runtimeProtocolPrototypes) {
+    deleteRef(pair.second);
+  }
+  runtimeProtocolPrototypes.clear();
+
   for (auto& pair : pointerCache) {
     deleteRef(pair.second.ref);
   }
@@ -987,6 +995,7 @@ ObjCBridgeState::~ObjCBridgeState() {
   deleteRef(referenceClass);
   deleteRef(functionReferenceClass);
   deleteRef(createNativeProxy);
+  deleteRef(proxyTargetSymbol);
   deleteRef(createFastEnumeratorIterator);
   deleteRef(transferOwnershipToNative);
 
@@ -1069,10 +1078,11 @@ napi_value ObjCBridgeState::proxyNativeObject(napi_env env, napi_value object, i
     napi_value factory = get_ref_value(env, createNativeProxy);
     napi_value transferOwnershipFunc = get_ref_value(env, this->transferOwnershipToNative);
     napi_value global;
-    napi_value args[3] = {object, nullptr, transferOwnershipFunc};
+    napi_value args[4] = {object, nullptr, transferOwnershipFunc,
+                          get_ref_value(env, proxyTargetSymbol)};
     napi_get_boolean(env, true, &args[1]);
     napi_get_global(env, &global);
-    napi_call_function(env, global, factory, 3, args, &result);
+    napi_call_function(env, global, factory, 4, args, &result);
   }
 
   napi_value nativePointer = Pointer::create(env, nativeObject);
@@ -1238,6 +1248,10 @@ NAPI_EXPORT void nativescript_init(void* _env, const char* metadata_path,
   napi_env env = (napi_env)_env;
 
   ObjCBridgeState* bridgeState = new ObjCBridgeState(env, metadata_path, metadata_ptr);
+#ifndef ENABLE_JS_RUNTIME
+  NativeCallbackScope::initialize(env);
+  initForeignThreadCallbacks(env);
+#endif
 
   napi_value objc;
   napi_create_object(env, &objc);
@@ -1290,6 +1304,11 @@ NAPI_EXPORT void nativescript_init(void* _env, const char* metadata_path,
 
   registerInterop(env, global);
   registerInlineFunctions(env);
+
+  napi_value releaseNativeCounterpart;
+  napi_create_function(env, "__releaseNativeCounterpart", NAPI_AUTO_LENGTH,
+                       JS_releaseNativeCounterpart, nullptr, &releaseNativeCounterpart);
+  napi_set_named_property(env, global, "__releaseNativeCounterpart", releaseNativeCounterpart);
 
   bridgeState->registerVarGlobals(env, global);
   bridgeState->registerEnumGlobals(env, global);

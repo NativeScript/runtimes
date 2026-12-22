@@ -9,11 +9,13 @@
 #include <android/log.h>
 #include "NativeScriptException.h"
 #include "MetadataNode.h"
+#include "Coercion.h"
 #include "CallbackHandlers.h"
 #include "NativeScriptAssert.h"
 #include "File.h"
 #include "Runtime.h"
 #include "ArgConverter.h"
+#include "JsArgConverter.h"
 #include "FieldCallbackData.h"
 #include "MetadataBuilder.h"
 #include "ArgsWrapper.h"
@@ -24,6 +26,21 @@
 using namespace std;
 
 namespace {
+constexpr size_t kManyMembers = 64;
+
+void MoveToDictionaryMode(napi_env env, napi_value object) {
+    napi_value first;
+    napi_value second;
+    napi_create_string_utf8(env, "__ns_dictionary_a", NAPI_AUTO_LENGTH, &first);
+    napi_create_string_utf8(env, "__ns_dictionary_b", NAPI_AUTO_LENGTH, &second);
+    napi_value marker = napi_util::get_true(env);
+    bool deleted;
+    napi_set_property(env, object, first, marker);
+    napi_set_property(env, object, second, marker);
+    napi_delete_property(env, object, first, &deleted);
+    napi_delete_property(env, object, second, &deleted);
+}
+
 napi_value EnsureConstructorThis(napi_env env, napi_value jsThis, napi_value prototype) {
     if (!napi_util::is_null_or_undefined(env, jsThis)) {
         return jsThis;
@@ -149,9 +166,10 @@ napi_value MetadataNode::CreateJSWrapper(napi_env env, ObjectManager *objectMana
     if (m_isArray) {
         obj = CreateArrayWrapper(env);
     } else {
-        obj = objectManager->GetEmptyObject();
+        NAPI_GUARD(napi_create_object(env, &obj)) {
+            return nullptr;
+        }
         napi_value ctorFunc = GetConstructorFunction(env);
-        NAPI_GUARD(napi_set_named_property(env, obj, CONSTRUCTOR, ctorFunc)) {}
         napi_util::setPrototypeOf(env, obj, napi_util::get_prototype(env, ctorFunc));
         SetInstanceMetadata(env, obj, this);
     }
@@ -166,7 +184,7 @@ napi_value MetadataNode::ArrayGetterCallback(napi_env env, napi_callback_info in
 
         napi_value index = argv[0];
         int32_t indexValue;
-        NAPI_GUARD(napi_get_value_int32(env, index, &indexValue)) {
+        NAPI_GUARD(coerce::GetInt32(env, index, &indexValue)) {
             return nullptr;
         }
         auto node = GetInstanceMetadata(env, jsThis);
@@ -235,7 +253,7 @@ napi_value MetadataNode::ArraySetterCallback(napi_env env, napi_callback_info in
         napi_value value = argv[1];
 
         int32_t indexValue;
-        NAPI_GUARD(napi_get_value_int32(env, index, &indexValue)) {
+        NAPI_GUARD(coerce::GetInt32(env, index, &indexValue)) {
             return nullptr;
         }
         auto node = GetInstanceMetadata(env, jsThis);
@@ -1135,19 +1153,18 @@ void MetadataNode::CreateTopLevelNamespaces(napi_env env) {
 }
 
 MetadataTreeNode *MetadataNode::GetOrCreateTreeNodeByName(const string &className) {
-    MetadataTreeNode *result = nullptr;
-
-    auto itFound = s_name2TreeNodeCache.find(className);
-
-    if (itFound != s_name2TreeNodeCache.end()) {
-        result = itFound->second;
-    } else {
-        result = s_metadataReader.GetOrCreateTreeNodeByName(className);
-
-        s_name2TreeNodeCache.emplace(className, result);
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto itFound = s_name2TreeNodeCache.find(className);
+        if (itFound != s_name2TreeNodeCache.end()) {
+            return itFound->second;
+        }
     }
 
-    return result;
+    MetadataTreeNode *created = s_metadataReader.GetOrCreateTreeNodeByName(className);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    return s_name2TreeNodeCache.emplace(className, created).first->second;
 }
 
 string MetadataNode::GetName() {
@@ -1155,54 +1172,53 @@ string MetadataNode::GetName() {
 }
 
 MetadataNode *MetadataNode::GetOrCreate(const string &className) {
-    MetadataNode *node = nullptr;
-
-    auto it = s_name2NodeCache.find(className);
-
-    if (it == s_name2NodeCache.end()) {
-        MetadataTreeNode *treeNode = GetOrCreateTreeNodeByName(className);
-
-        node = GetOrCreateInternal(treeNode);
-
-        s_name2NodeCache.emplace(className, node);
-    } else {
-        node = it->second;
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_name2NodeCache.find(className);
+        if (it != s_name2NodeCache.end()) {
+            return it->second;
+        }
     }
 
-    return node;
+    MetadataTreeNode *treeNode = GetOrCreateTreeNodeByName(className);
+
+    MetadataNode *node = GetOrCreateInternal(treeNode);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    return s_name2NodeCache.emplace(className, node).first->second;
 }
 
 MetadataNode *MetadataNode::GetOrCreateInternal(MetadataTreeNode *treeNode) {
-    MetadataNode *result = nullptr;
-
-    auto it = s_treeNode2NodeCache.find(treeNode);
-
-    if (it != s_treeNode2NodeCache.end()) {
-        result = it->second;
-    } else {
-            auto name = GetJniClassName(treeNode);
-            if (!name.empty()) {
-                auto it2 = s_name2NodeCache.find(name);
-                if ( it2 != s_name2NodeCache.end()) {
-                    result = it2->second;
-                }
-            }
-
-            if (!result) {
-                result = new MetadataNode(treeNode);
-                s_treeNode2NodeCache.emplace(treeNode, result);
-                if (!result->m_name.empty()) {
-                    s_name2NodeCache.emplace(result->m_name, result);
-                }
-            }
+    {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_treeNode2NodeCache.find(treeNode);
+        if (it != s_treeNode2NodeCache.end()) {
+            return it->second;
+        }
     }
 
-    auto found = s_treeNode2NodeCache.find(treeNode);
-    if (found == s_treeNode2NodeCache.end()) {
-        s_treeNode2NodeCache.emplace(treeNode, result);
+    auto name = GetJniClassName(treeNode);
+    if (!name.empty()) {
+        std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+        auto it = s_name2NodeCache.find(name);
+        if (it != s_name2NodeCache.end()) {
+            s_treeNode2NodeCache.emplace(treeNode, it->second);
+            return it->second;
+        }
     }
 
-    return result;
+    auto *created = new MetadataNode(treeNode);
+
+    std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+    auto inserted = s_treeNode2NodeCache.emplace(treeNode, created);
+    if (!inserted.second) {
+        delete created;
+        return inserted.first->second;
+    }
+    if (!created->m_name.empty()) {
+        s_name2NodeCache.emplace(created->m_name, created);
+    }
+    return created;
 }
 
 MetadataEntry MetadataNode::GetChildMetadataForPackage(MetadataNode *node, const char *propName) {
@@ -1514,6 +1530,12 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
 
     robin_hood::unordered_map<std::string, MethodCallbackData *> collectedExtensionMethods;
 
+    robin_hood::unordered_flat_map<std::string_view, MethodCallbackData *> baseMethodsByName;
+    baseMethodsByName.reserve(baseInstanceMethodsCallbackData.size());
+    for (auto baseMethod: baseInstanceMethodsCallbackData) {
+        baseMethodsByName.emplace(baseMethod->candidates.front().name, baseMethod);
+    }
+
     napi_value prototype = napi_util::get_prototype(env, constructor);
 
     // Strong reference to the prototype shared by every instance field/property
@@ -1580,13 +1602,9 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
             instanceMethodData.push_back(callbackData);
             instanceMethodsCallbackData.push_back(callbackData);
 
-            auto itFound = std::find_if(baseInstanceMethodsCallbackData.begin(),
-                                        baseInstanceMethodsCallbackData.end(),
-                                        [&methodName](MethodCallbackData *x) {
-                                            return x->candidates.front().name == methodName;
-                                        });
-            if (itFound != baseInstanceMethodsCallbackData.end()) {
-                callbackData->parent = *itFound;
+            auto itFound = baseMethodsByName.find(std::string_view(methodName));
+            if (itFound != baseMethodsByName.end()) {
+                callbackData->parent = itFound->second;
             }
 
             lastMethodName = methodName;
@@ -1699,14 +1717,22 @@ std::vector<MetadataNode::MethodCallbackData *> MetadataNode::SetClassMembersFro
     // get candidates from static fields metadata
     auto staticFieldCout = *reinterpret_cast<uint16_t *>(curPtr);
     curPtr += sizeof(uint16_t);
+    bool manyFields = staticFieldCout > kManyMembers;
+    if (manyFields) {
+        MoveToDictionaryMode(env, constructor);
+    }
     for (auto i = 0; i < staticFieldCout; i++) {
         auto entry = MetadataReader::ReadStaticFieldEntry(&curPtr);
         auto &fieldName = entry.getName();
         auto fieldInfo = new FieldCallbackData(entry);
-        napi_value method;
-        napi_util::define_property(env, constructor, fieldName.c_str(), nullptr,
-                                   FieldAccessorGetterCallback, FieldAccessorSetterCallback,
-                                   fieldInfo);
+        if (manyFields && fieldInfo->metadata.getIsFinal()) {
+            napi_util::define_property(env, constructor, fieldName.c_str(), nullptr,
+                                       FinalStaticFieldGetterCallback, nullptr, fieldInfo);
+        } else {
+            napi_util::define_property(env, constructor, fieldName.c_str(), nullptr,
+                                       FieldAccessorGetterCallback, FieldAccessorSetterCallback,
+                                       fieldInfo);
+        }
         MetadataNode::GetMetadataNodeCache(env)->fieldCallbackData.push_back(fieldInfo);
         fieldInfo->objectManager = objectManager;
     }
@@ -2156,6 +2182,27 @@ napi_value MetadataNode::FieldAccessorGetterCallback(napi_env env, napi_callback
 
     return UNDEFINED;
 }
+napi_value MetadataNode::FinalStaticFieldGetterCallback(napi_env env, napi_callback_info info) {
+    napi_value value = FieldAccessorGetterCallback(env, info);
+
+    bool exceptionPending = false;
+    napi_is_exception_pending(env, &exceptionPending);
+    if (exceptionPending || value == nullptr) {
+        return value;
+    }
+
+    napi_value jsThis = nullptr;
+    void *data = nullptr;
+    napi_get_cb_info(env, info, nullptr, nullptr, &jsThis, &data);
+    if (jsThis != nullptr && data != nullptr) {
+        auto fieldData = reinterpret_cast<FieldCallbackData *>(data);
+        napi_util::define_property_value(env, jsThis, fieldData->metadata.getName().c_str(), value,
+                                         napi_enumerable);
+    }
+
+    return value;
+}
+
 napi_ref propRef = nullptr;
 napi_value MetadataNode::FieldAccessorSetterCallback(napi_env env, napi_callback_info info) {
     NAPI_CALLBACK_BEGIN(1);
@@ -2501,7 +2548,10 @@ napi_value MetadataNode::ExtendMethodCallback(napi_env env, napi_callback_info i
         NAPI_GUARD(napi_set_named_property(env, extendFuncCtor, PRIVATE_TYPE_NAME,
                                 ArgConverter::convertToJsString(env, fullExtendedName))) {}
 
-        s_name2NodeCache.emplace(fullExtendedName, node);
+        {
+            std::lock_guard<std::mutex> lock(s_nodeCacheMutex);
+            s_name2NodeCache.emplace(fullExtendedName, node);
+        }
 
         auto cache = GetMetadataNodeCache(env);
 
@@ -2602,6 +2652,60 @@ napi_value MetadataNode::SuperAccessorGetterCallback(napi_env env, napi_callback
     return nullptr;
 }
 
+static constexpr int kDirectSignatureUnsupported = -2;
+static constexpr int kDirectSignatureMismatch = -1;
+static constexpr int kDirectSignatureUnknown = 0;
+static constexpr int kDirectSignatureMatch = 1;
+
+static bool ResolveDirectParameterKinds(const std::string &signature, std::string &kinds) {
+    kinds.clear();
+    if (signature.empty() || signature[0] != '(') return false;
+    static const std::string stringType = "Ljava/lang/String;";
+    size_t index = 1;
+    while (index < signature.size() && signature[index] != ')') {
+        const char type = signature[index];
+        if (type == 'L') {
+            if (signature.compare(index, stringType.size(), stringType) != 0) return false;
+            kinds.push_back('T');
+            index += stringType.size();
+        } else if (type == 'Z' || type == 'B' || type == 'C' || type == 'S' || type == 'I' ||
+                   type == 'J' || type == 'F' || type == 'D') {
+            kinds.push_back(type);
+            index++;
+        } else {
+            return false;
+        }
+    }
+    return index < signature.size();
+}
+
+int MetadataNode::MatchDirectSignature(napi_env env, MethodCallbackData *data, size_t argc,
+                                       napi_value *argv) {
+    if (data->cachedIsDirectSignature < 0) {
+        data->cachedIsDirectSignature =
+                ResolveDirectParameterKinds(data->candidates.front().getSig(), data->directParameterKinds) ? 1 : 0;
+    }
+    if (data->cachedIsDirectSignature == 0 || data->directParameterKinds.size() != argc) {
+        return kDirectSignatureUnsupported;
+    }
+    bool hasUnknownArgument = false;
+    for (size_t i = 0; i < argc; i++) {
+        napi_valuetype type;
+        if (napi_typeof(env, argv[i], &type) != napi_ok || type == napi_object || type == napi_function) {
+            return kDirectSignatureUnsupported;
+        }
+        if (type == napi_null || type == napi_undefined || type == napi_bigint || type == napi_symbol) {
+            hasUnknownArgument = true;
+            continue;
+        }
+        const char kind = data->directParameterKinds[i];
+        const bool compatible = kind == 'T' ? type == napi_string
+                                            : kind == 'Z' ? type == napi_boolean : type == napi_number;
+        if (!compatible) return kDirectSignatureMismatch;
+    }
+    return hasUnknownArgument ? kDirectSignatureUnknown : kDirectSignatureMatch;
+}
+
 napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
     NAPI_CALLBACK_BEGIN_VARGS_FAST(8)
 
@@ -2619,6 +2723,7 @@ napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
 
         // Fast path for the overwhelmingly common single-overload, non-extension
         // method with no parent chain: skip the candidate-search loop entirely.
+        bool singleCandidate = false;
         if (callbackData->parent == nullptr &&
             callbackData->candidates.size() == 1 &&
             !first.isExtensionFunction &&
@@ -2627,6 +2732,7 @@ napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
             selectedCallbackData = callbackData;
             arityCandidates.push_back(&first);
             entry = &first;
+            singleCandidate = true;
         }
 
         while ((callbackData != nullptr) && (entry == nullptr)) {
@@ -2676,6 +2782,17 @@ napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
         if (initialCallbackData->objectManager == nullptr) {
                 initialCallbackData->objectManager =
                         Runtime::GetRuntime(env)->GetObjectManager();
+            }
+
+            if (singleCandidate) {
+                const int match = MatchDirectSignature(env, initialCallbackData, argc, argv);
+                if (match != kDirectSignatureUnsupported) {
+                    return CallbackHandlers::CallJavaMethod(env, jsThis, *className, methodName,
+                                                            match == kDirectSignatureMismatch ? nullptr : entry,
+                                                            isFromInterface, first.isStatic, info, argc, argv,
+                                                            initialCallbackData->objectManager,
+                                                            match == kDirectSignatureMatch);
+                }
             }
 
 
@@ -2800,6 +2917,10 @@ napi_value MetadataNode::MethodCallback(napi_env env, napi_callback_info info) {
                             if (napi_get_named_property(env, argv[i], PROP_KEY_NULL_NODE_NAME, &nullNode) == napi_ok &&
                                 !napi_util::is_null_or_undefined(env, nullNode)) {
                                 return kMetadataMismatch;
+                            }
+                            if (parameterType[0] == '[' && JsArgConverter::IsArrayBufferLike(env, argv[i])) {
+                                hasUnknownArgument = true;
+                                continue;
                             }
                             auto actualObject = initialCallbackData->objectManager->GetJavaObjectByJsObject(argv[i]);
                             if (actualObject.IsNull()) {
@@ -3156,6 +3277,7 @@ MetadataReader MetadataNode::s_metadataReader;
 robin_hood::unordered_map<std::string, MetadataNode *> MetadataNode::s_name2NodeCache;
 robin_hood::unordered_map<std::string, MetadataTreeNode *> MetadataNode::s_name2TreeNodeCache;
 robin_hood::unordered_map<MetadataTreeNode *, MetadataNode *> MetadataNode::s_treeNode2NodeCache;
+std::mutex MetadataNode::s_nodeCacheMutex;
 tns::ConcurrentMap<napi_env, MetadataNode::MetadataNodeCache *> MetadataNode::s_metadata_node_cache;
 robin_hood::unordered_map<napi_env, napi_ref> MetadataNode::s_arrayObjects;
 
