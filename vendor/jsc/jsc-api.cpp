@@ -517,6 +517,7 @@ class FunctionInfo : public NativeInfo {
       JSClassDefinition definition{kJSClassDefinitionEmpty};
       definition.className = "NapiFunctionCallback";
       definition.callAsFunction = FunctionInfo::CallAsFunction;
+      definition.callAsConstructor = FunctionInfo::CallAsConstructor;
       definition.attributes = kJSClassAttributeNoAutomaticPrototype;
       definition.initialize = FunctionInfo::initialize;
       definition.finalize = Finalize;
@@ -569,6 +570,20 @@ class FunctionInfo : public NativeInfo {
     // Node-API: a callback returning NULL means undefined. JSC would read a
     // NULL JSValueRef as null.
     return result != nullptr ? ToJSValue(result) : JSValueMakeUndefined(ctx);
+  }
+
+  // Node-API functions can be called with `new`; an object the callback
+  // returns replaces the one created here.
+  static JSObjectRef CallAsConstructor(JSContextRef ctx, JSObjectRef constructor,
+                                       size_t argumentCount,
+                                       const JSValueRef arguments[],
+                                       JSValueRef* exception) {
+    JSObjectRef instance = JSObjectMake(ctx, nullptr, nullptr);
+    JSValueRef result = CallAsFunction(ctx, constructor, instance,
+                                       argumentCount, arguments, exception);
+    return JSValueIsObject(ctx, result)
+               ? JSValueToObject(ctx, result, exception)
+               : instance;
   }
 
   // JSObjectFinalizeCallback
