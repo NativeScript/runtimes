@@ -71,6 +71,7 @@ class Closure {
   napi_ref thisConstructor;
   napi_ref func = nullptr;
   bool isFunctionPointer = false;
+  bool releaseAfterCall = false;
   bool isGetter = false;
   bool isSetter = false;
   std::string propertyName;

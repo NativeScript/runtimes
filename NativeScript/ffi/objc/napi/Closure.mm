@@ -372,6 +372,16 @@ void invokeJSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data)
   NativeCallbackScope scope(env);
 #endif
 
+  struct SingleCallGuard {
+    Closure* closure;
+    ~SingleCallGuard() {
+      if (closure->releaseAfterCall) {
+        closure->releaseFunction();
+        closure->release();
+      }
+    }
+  } singleCallGuard{closure};
+
   napi_value func = get_ref_value(env, closure->func);
 
   napi_valuetype funcType = napi_undefined;

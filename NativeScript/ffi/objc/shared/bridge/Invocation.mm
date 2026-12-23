@@ -232,6 +232,7 @@ struct NativeApiPreparedCFunctionInvocation {
   void* function = nullptr;
   NativeApiSignature signature;
   CFunctionPreparedInvoker preparedInvoker = nullptr;
+  FunctionPointerUse functionPointerUse = FunctionPointerUse::Unknown;
 };
 
 bool tryCallFastEngineCFunction(
@@ -400,6 +401,7 @@ Value callCFunction(Runtime& runtime,
     }
 
     prepared->function = fnptr;
+    prepared->functionPointerUse = functionPointerUse(prepared->symbol.name.c_str());
     prepared->signature = std::move(*signature);
     prepared->preparedInvoker = lookupCFunctionPreparedInvoker(
         dispatchIdForEngineSignature(prepared->signature,
@@ -415,6 +417,7 @@ Value callCFunction(Runtime& runtime,
   }
 
   NativeApiArgumentFrame frame(signature.argumentTypes.size());
+  frame.functionPointerUse = prepared->functionPointerUse;
   prepareEngineArguments(runtime, bridge, signature, args, count, frame);
 
   if (prepared->symbol.name == "NSApplicationMain" ||

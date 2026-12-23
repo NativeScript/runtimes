@@ -33,6 +33,7 @@
 #include "MetadataReader.h"
 #include "ffi.h"
 #include "ffi/objc/shared/EnumMemberAliases.h"
+#include "ffi/objc/shared/FunctionPointerUse.h"
 #include "NativeApiJsiSignatureDispatch.h"
 
 #ifndef NATIVESCRIPT_REACT_NATIVE
