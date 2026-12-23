@@ -507,10 +507,14 @@ void JSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
 }
 
 void JSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
+  Closure* closure = (Closure*)data;
+  if (IsBridgeStateClosing(closure->bridgeState, closure->bridgeStateToken)) {
+    zeroReturnValue(cif, ret);
+    return;
+  }
 #ifdef ENABLE_JS_RUNTIME
   invokeJSFunctionCallback(cif, ret, args, data);
 #else
-  Closure* closure = (Closure*)data;
   if (std::this_thread::get_id() != closure->jsThreadId) {
     closure->retain();
     callFromForeignThread(closure->env, invokeJSFunctionCallback, cif, ret, args, data);
@@ -651,6 +655,7 @@ Closure::Closure(napi_env env, std::string encoding, bool isBlock, bool isMethod
   ffi_prep_closure_loc(
       closure, &cif, isBlock ? JSBlockCallback : (isMethod ? JSMethodCallback : JSFunctionCallback),
       this, fnptr);
+  isFunctionPointer = !isBlock && !isMethod;
 }
 
 Closure::Closure(napi_env env, MDMetadataReader* reader, MDSectionOffset offset, bool isBlock,
@@ -713,9 +718,10 @@ Closure::Closure(napi_env env, MDMetadataReader* reader, MDSectionOffset offset,
   ffi_prep_closure_loc(
       closure, &cif, isBlock ? JSBlockCallback : (isMethod ? JSMethodCallback : JSFunctionCallback),
       this, fnptr);
+  isFunctionPointer = !isBlock && !isMethod;
 }
 
-Closure::~Closure() {
+void Closure::releaseFunction() {
   if (func != nullptr) {
     if (env != nullptr &&
         (bridgeState == nullptr || IsBridgeStateLive(bridgeState, bridgeStateToken))) {
@@ -727,6 +733,10 @@ Closure::~Closure() {
     }
     func = nullptr;
   }
+}
+
+Closure::~Closure() {
+  releaseFunction();
   bridgeState = nullptr;
   bridgeStateToken = 0;
   if (atypes != nullptr) {
@@ -740,6 +750,12 @@ void Closure::retain() { retainCount.fetch_add(1, std::memory_order_relaxed); }
 void Closure::release() {
   int previous = retainCount.fetch_sub(1, std::memory_order_acq_rel);
   if (previous == 1) {
+    // Native code can keep a C function pointer past its env and has no way to
+    // retain it, so it stays callable and returns zero.
+    if (isFunctionPointer && IsBridgeStateClosing(bridgeState, bridgeStateToken)) {
+      releaseFunction();
+      return;
+    }
     deleteClosureOnOwningThread(this);
   }
 }

@@ -61,6 +61,7 @@ class Closure {
           bool isMethod = false, bool isGetter = false, bool isSetter = false);
 
   ~Closure();
+  void releaseFunction();
   void retain();
   void release();
 
@@ -69,6 +70,7 @@ class Closure {
   uint64_t bridgeStateToken = 0;
   napi_ref thisConstructor;
   napi_ref func = nullptr;
+  bool isFunctionPointer = false;
   bool isGetter = false;
   bool isSetter = false;
   std::string propertyName;
