@@ -15,6 +15,7 @@
 
 ### Apple
 
+- Fixed `interop.Reference` arguments failing with "Invalid Reference", a deadlock when native code calls a block on another thread, and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
 - Node-API: classes from frameworks loaded after startup (e.g. ScreenCaptureKit's `SCWindow`) wrap as their real class, including `Class` values returned from native code.

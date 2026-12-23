@@ -194,6 +194,15 @@ napi_value referenceProxyGetter(napi_env env, napi_callback_info info) {
   napi_value target = argc > 0 ? argv[0] : nullptr;
   napi_value property = argc > 1 ? argv[1] : nullptr;
 
+  auto bridgeState = ObjCBridgeState::InstanceData(env);
+  bool isTargetRequest = false;
+  if (property != nullptr && bridgeState != nullptr &&
+      napi_strict_equals(env, property, get_ref_value(env, bridgeState->proxyTargetSymbol),
+                         &isTargetRequest) == napi_ok &&
+      isTargetRequest) {
+    return target;
+  }
+
   uint32_t index = 0;
   if (property != nullptr && isArrayIndexProperty(env, property, &index)) {
     return referenceValueAtIndex(env, Reference::unwrap(env, target), index);
@@ -1757,7 +1766,19 @@ napi_value Reference::create(napi_env env, std::shared_ptr<TypeConv> type, void*
 
 Reference* Reference::unwrap(napi_env env, napi_value value) {
   Reference* ref = nullptr;
-  if (napi_unwrap(env, value, (void**)&ref) != napi_ok) {
+  if (napi_unwrap(env, value, (void**)&ref) == napi_ok && ref != nullptr) {
+    return ref;
+  }
+
+  // Hermes does not keep a wrap on the reference's Proxy, only on its target.
+  auto bridgeState = ObjCBridgeState::InstanceData(env);
+  napi_value target = nullptr;
+  napi_valuetype targetType = napi_undefined;
+  if (bridgeState == nullptr ||
+      napi_get_property(env, value, get_ref_value(env, bridgeState->proxyTargetSymbol), &target) !=
+          napi_ok ||
+      napi_typeof(env, target, &targetType) != napi_ok || targetType != napi_object ||
+      napi_unwrap(env, target, (void**)&ref) != napi_ok) {
     return nullptr;
   }
   return ref;
