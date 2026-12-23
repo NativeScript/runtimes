@@ -884,8 +884,10 @@ napi_status napi_get_reference_value(napi_env env, napi_ref ref,
   CHECK_ARG(ref)
   CHECK_ARG(result)
 
+  *result = NULL;
+
   if (!ref->referenceCount && JS_IsUndefined(ref->value)) {
-    return CreateScopedResult(env, JS_UNDEFINED, result);
+    return napi_clear_last_error(env);
   }
 
   JSValue value;
@@ -893,6 +895,9 @@ napi_status napi_get_reference_value(napi_env env, napi_ref ref,
     value = JS_DupValue(env->context, ref->value);
   } else {
     value = JS_WeakRef_Deref(env->context, ref->value);
+    if (JS_IsUndefined(value)) {
+      return napi_clear_last_error(env);
+    }
   }
 
   return CreateScopedResult(env, value, result);
@@ -3290,6 +3295,11 @@ napi_status napi_get_new_target(napi_env env, napi_callback_info callbackInfo,
   CHECK_ARG(callbackInfo)
   CHECK_ARG(result)
 
+  if (JS_IsUndefined(callbackInfo->newTarget)) {
+    *result = NULL;
+    return napi_clear_last_error(env);
+  }
+
   return CreateScopedResult(
       env, JS_DupValue(env->context, callbackInfo->newTarget), result);
 }
@@ -3348,9 +3358,16 @@ static JSValue CallConstructor(JSContext* context, JSValueConst newTarget,
   FunctionInfo* constructorInfo =
       (FunctionInfo*)JS_GetOpaque(*data, env->runtime->constructorClassId);
 
-  JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
-  JSValue thisValue = JS_NewObjectProto(context, prototype);
-  JS_FreeValue(context, prototype);
+  // QuickJS passes `this` in place of newTarget when called without `new`.
+  JSValue thisValue;
+  if (JS_IsConstructor(context, newTarget)) {
+    JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
+    thisValue = JS_NewObjectProto(context, prototype);
+    JS_FreeValue(context, prototype);
+  } else {
+    thisValue = JS_DupValue(context, newTarget);
+    newTarget = JS_UNDEFINED;
+  }
 
   struct napi_callback_info__ callbackInfo = {newTarget, thisValue, argv,
                                               constructorInfo->data, argc};
@@ -3487,7 +3504,8 @@ napi_status napi_wrap(napi_env env, napi_value jsObject, void* nativeObject,
   JS_SetOpaque(jsValue, externalInfo);
   JS_SetOpaque(external, externalInfo);
 
-  JS_SetProperty(env->context, jsValue, env->atoms.napi_external, external);
+  JS_DefinePropertyValue(env->context, jsValue, env->atoms.napi_external,
+                         external, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
 
   if (result) {
     napi_ref ref;
@@ -4458,7 +4476,9 @@ napi_status qjs_create_napi_env(napi_env* env, napi_runtime runtime) {
   JS_SetRuntimeOpaque(runtime->runtime, *env);
 
   // Create runtime atoms
-  (*env)->atoms.napi_external = JS_NewAtom(context, "napi_external");
+  JSValue externalSymbol = JS_NewSymbol(context, "napi_external", false);
+  (*env)->atoms.napi_external = JS_ValueToAtom(context, externalSymbol);
+  JS_FreeValue(context, externalSymbol);
   (*env)->atoms.registerFinalizer = JS_NewAtom(context, "register");
   (*env)->atoms.name = JS_NewAtom(context, "name");
   (*env)->atoms.constructor = JS_NewAtom(context, "constructor");
