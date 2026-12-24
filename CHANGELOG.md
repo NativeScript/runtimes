@@ -27,6 +27,7 @@
 ### Apple
 
 - JSC + Node-API: `new X()` on a JavaScript class that extends a native class creates an instance of X instead of its parent, and native constructors are ordinary functions, as on other engines.
+- arm64: an Objective-C exception raised by a call or callback that goes through libffi, such as an out-of-range `substringWithRange`, throws a JavaScript error instead of aborting the process.
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Node-API: calling a C function pointer to a JavaScript function after its environment is gone (for example a terminated Node worker) returns zero instead of crashing.
 - Fixed `interop.Reference` arguments failing with "Invalid Reference", and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.

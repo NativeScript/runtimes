@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- arm64: an Objective-C exception raised by a call or callback that goes through libffi, such as an out-of-range `substringWithRange`, throws a JavaScript error instead of aborting the process.
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
