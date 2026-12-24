@@ -716,6 +716,18 @@ Value extendNativeApiClass(
             value.asObject(runtime).asFunction(runtime));
         addedOverride = true;
       }
+      // A method named after a property overrides its getter.
+      if (!addedOverride) {
+        if (const NativeApiMember* property =
+                propertyOverrideForName(members, propertyName)) {
+          addEngineOverrideMethod(
+              runtime, bridge, nativeClass, baseClass, property->selectorName,
+              property->signatureOffset,
+              (property->flags & metagen::mdMemberReturnOwned) != 0,
+              value.asObject(runtime).asFunction(runtime));
+          addedOverride = true;
+        }
+      }
 	      if (!addedOverride) {
 	        bool addedRuntimeProtocolOverride = addRuntimeProtocolOverrideForName(
 	            runtime, bridge, nativeClass, optionProtocols, propertyName,

@@ -379,7 +379,7 @@ inline bool cachePointer(napi_env env, Pointer* owner, napi_value value) {
     return false;
   }
   napi_ref ref = nullptr;
-  if (napi_create_reference(env, value, 0, &ref) != napi_ok) {
+  if (napi_create_reference(env, value, 0, &ref) != napi_ok || ref == nullptr) {
     return false;
   }
   cache[key] = {owner, ref};
@@ -1642,7 +1642,10 @@ napi_value Pointer::customInspect(napi_env env, napi_callback_info info) {
 }
 
 void Pointer::finalize(napi_env env, void* data, void* hint) {
-  if (PostFinalizer(env, finalizePointerNow, data, hint)) {
+  // Never inline: GC can run inside a Node-API call made while a pointerCache
+  // iterator is live, and finalizing erases cache entries.
+  ObjCBridgeState* bridgeState = ObjCBridgeState::InstanceData(env);
+  if (bridgeState != nullptr && bridgeState->enqueueFinalizer(finalizePointerNow, data, hint)) {
     return;
   }
 

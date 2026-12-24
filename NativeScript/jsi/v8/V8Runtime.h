@@ -187,6 +187,8 @@ class HostObject {
   virtual Value get(Runtime& runtime, const PropNameID& name);
   virtual bool set(Runtime& runtime, const PropNameID& name, const Value& value);
   virtual std::vector<PropNameID> getPropertyNames(Runtime& runtime);
+  // Whether the names from getPropertyNames are enumerable own properties.
+  virtual bool hasEnumerableProperties() const { return false; }
 
   // Indexed access, for a host object that is really an indexable collection.
   //
@@ -276,6 +278,7 @@ struct RuntimeState {
   // interceptor dispatch, and nothing observable from script.
   v8::Global<v8::Private> nativeStateKey;
   v8::Global<v8::ObjectTemplate> hostObjectTemplate;
+  v8::Global<v8::ObjectTemplate> enumerableHostObjectTemplate;
   v8::Global<v8::ObjectTemplate> nativeObjectTemplate;  // kNonMasking for instances
   std::vector<std::shared_ptr<void>> retainedNativeData;
   // Argument-marshalling caches: they memoise "this JS value denotes that
