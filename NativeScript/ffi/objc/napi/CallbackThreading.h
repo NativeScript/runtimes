@@ -143,9 +143,11 @@ inline bool isNativeCallerThreadCallbackActive() {
 #endif
 }
 
+// Hermes runs behind a lock that native calls release, so any thread can enter
+// it. Forwarding to the JS thread would deadlock while that thread waits.
 inline bool shouldInvokeCallbackOnNativeCallerThread() {
 #if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-  return isNativeCallerThreadCallbackActive();
+  return true;
 #else
   return false;
 #endif

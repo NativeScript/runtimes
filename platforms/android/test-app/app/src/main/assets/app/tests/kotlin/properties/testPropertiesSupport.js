@@ -1,4 +1,15 @@
 describe("Tests Kotlin properties support", function () {
+    it("calls the Kotlin setter on assignment", function () {
+        var kotlinClass = new com.tns.tests.kotlin.properties.KotlinClassWithProperties();
+
+        kotlinClass.mutableProperty = "assigned";
+        expect(kotlinClass.getMutableProperty()).toBe("assigned");
+
+        var value = new com.tns.tests.kotlin.SimpleKotlinObject();
+        kotlinClass.mutablePropertyWithComplexType = value;
+        expect(kotlinClass.getMutablePropertyWithComplexType().equals(value)).toBe(true);
+    });
+
 //    it("Test Kotlin JvmField properties should work", function () {
 //        var kotlinClass = new com.tns.tests.kotlin.properties.KotlinClassWithProperties();
 //

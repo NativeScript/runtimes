@@ -331,6 +331,27 @@ static int nativeHostOwnNames(JSContext* ctx, JSPropertyEnum** ptab, uint32_t* p
   return 0;
 }
 
+// Without this, Object.keys and spread treat every reported name as absent.
+static int nativeHostOwnProperty(JSContext* ctx, JSPropertyDescriptor* desc,
+                                 JSValueConst obj, JSAtom atom) {
+  auto* holder = static_cast<HostObjectHolder*>(JS_GetOpaque(obj, gHostClassId));
+  if (holder == nullptr || holder->hostObject == nullptr ||
+      !holder->hostObject->hasEnumerableProperties() ||
+      !nativeHostHas(ctx, obj, atom)) {
+    return 0;
+  }
+  if (desc != nullptr) {
+    desc->flags = JS_PROP_ENUMERABLE | JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE;
+    desc->value = nativeHostGet(ctx, obj, atom, obj);
+    desc->getter = JS_UNDEFINED;
+    desc->setter = JS_UNDEFINED;
+    if (JS_IsException(desc->value)) {
+      return -1;
+    }
+  }
+  return 1;
+}
+
 static void nativeHostFinalize(JSRuntime*, JSValue value) {
   auto* holder = static_cast<HostObjectHolder*>(JS_GetOpaque(value, gHostClassId));
   if (holder != nullptr && holder->state != nullptr) {
@@ -442,7 +463,7 @@ extern "C" JSClassExoticMethods NapiHostObjectExoticMethods = {
 #else
 static JSClassExoticMethods NapiHostObjectExoticMethods = {
 #endif
-    .get_own_property = nullptr,
+    .get_own_property = nativeHostOwnProperty,
     .get_own_property_names = nativeHostOwnNames,
     .delete_property = nullptr,
     .define_own_property = nullptr,

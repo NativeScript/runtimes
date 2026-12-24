@@ -532,14 +532,23 @@ napi_value ObjCBridgeState::getObject(napi_env env, id obj, napi_value construct
   }
 
   napi_value resolvedConstructor = constructor;
+  Class hintedClass = nil;
   if (resolvedConstructor != nullptr) {
-    Class hintedClass = nil;
     tryResolveBridgedClassConstructor(env, resolvedConstructor, &hintedClass);
   }
 
   napi_value actualConstructor = findConstructorForObject(env, this, obj, cls);
   if (actualConstructor != nullptr) {
-    resolvedConstructor = actualConstructor;
+    Class actualClass = nil;
+    tryResolveBridgedClassConstructor(env, actualConstructor, &actualClass);
+    // Private class-cluster classes can satisfy isKindOfClass: for a public
+    // class that isn't in their superclass chain; keep the declared one then.
+    const bool keepHint = hintedClass != nil && actualClass != nil && hintedClass != actualClass &&
+                          [hintedClass isSubclassOfClass:actualClass] &&
+                          [obj isKindOfClass:hintedClass];
+    if (!keepHint) {
+      resolvedConstructor = actualConstructor;
+    }
   }
 
   if (napi_value cached = findCachedObjectWrapper(env, obj); cached != nullptr) {

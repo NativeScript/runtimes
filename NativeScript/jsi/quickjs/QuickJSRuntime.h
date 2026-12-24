@@ -111,6 +111,8 @@ class HostObject {
   virtual Value get(Runtime& runtime, const PropNameID& name);
   virtual bool set(Runtime& runtime, const PropNameID& name, const Value& value);
   virtual std::vector<PropNameID> getPropertyNames(Runtime& runtime);
+  // Whether the names from getPropertyNames are enumerable own properties.
+  virtual bool hasEnumerableProperties() const { return false; }
 
   // Indexed access, taking the index as an integer rather than as the decimal
   // string the named form would hand over. See V8Runtime.h for the full note.
