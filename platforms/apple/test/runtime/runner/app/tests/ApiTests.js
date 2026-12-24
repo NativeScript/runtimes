@@ -1248,4 +1248,10 @@ describe(module.id, function () {
         expect(saved[0]()).toBe(42);
         expect(saved[1]()).toBe(43);
     });
+
+    it("keeps the declared class of a private class-cluster return value", function () {
+        var task = NSURLSession.sharedSession.webSocketTaskWithURL(NSURL.URLWithString("ws://localhost:1"));
+        expect(typeof task.sendMessageCompletionHandler).toBe("function");
+        task.cancel();
+    });
 });

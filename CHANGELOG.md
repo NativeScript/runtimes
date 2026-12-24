@@ -22,6 +22,7 @@
 
 ### Apple
 
+- Node-API: class-cluster return values such as `NSURLSessionWebSocketTask` keep the declared class's members.
 - Node-API: spread, `Object.assign` and `Object.keys` now copy a struct's fields.
 - Node-API: collecting a pointer during another pointer operation no longer corrupts the pointer cache (JSC and Hermes).
 - Node-API: calling a method the receiver does not implement throws a JavaScript error instead of aborting the process.
