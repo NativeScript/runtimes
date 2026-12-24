@@ -705,9 +705,9 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
     bool hasOwnProperty;
     napi_has_own_property(env, object, propertyKey, &hasOwnProperty);
 
+    // Finalizers can be added to a wrapped object, and a removed wrap replaced.
     if (hasOwnProperty) {
-      return napi_generic_failure;
-      //                CHECK_NAPI(Unwrap(env, object, &info));
+      CHECK_NAPI(Unwrap(env, object, &info));
     }
 
     if (info == nullptr) {
@@ -726,6 +726,10 @@ class WrapperInfo : public BaseInfoT<WrapperInfo, NativeType::Wrapper> {
 
   static napi_status Unwrap(napi_env env, napi_value object,
                             WrapperInfo** result) {
+    if (!JSValueIsObject(env->context, ToJSValue(object))) {
+      return napi_set_last_error(env, napi_object_expected);
+    }
+
     *result = NativeInfo::GetNativeInfo<WrapperInfo>(
         env->context, ToJSObject(env, object), "[[jsc_wrapper_info]]");
     return napi_ok;
@@ -3156,6 +3160,8 @@ napi_status napi_is_host_object(napi_env env, napi_value object, bool* result) {
   return napi_ok;
 }
 
+#endif  // USE_HOST_OBJECT
+
 // Instance data. Ported from the Apple backend, which was the only one that
 // had it; the fields live on napi_env__ so nothing else has to change.
 //
@@ -3185,5 +3191,3 @@ napi_status napi_get_instance_data(napi_env env, void** data) {
 
   return napi_ok;
 }
-
-#endif  // USE_HOST_OBJECT
