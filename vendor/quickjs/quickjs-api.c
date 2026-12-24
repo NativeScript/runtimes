@@ -980,7 +980,7 @@ napi_status napi_create_uint32(napi_env env, uint32_t value,
   CHECK_ARG(env)
   CHECK_ARG(result)
 
-  JSValue jsValue = JS_NewInt32(env->context, value);
+  JSValue jsValue = JS_NewInt64(env->context, value);
   return CreateScopedResult(env, jsValue, result);
 }
 
@@ -1526,7 +1526,7 @@ napi_status napi_create_symbol(napi_env env, napi_value description,
   JSValue global = JS_GetGlobalObject(env->context);
   JSValue symbolCotr = JS_GetPropertyStr(env->context, global, "Symbol");
 
-  JSValue jsValue = *((JSValue*)description);
+  JSValue jsValue = description ? *((JSValue*)description) : JS_UNDEFINED;
 
   symbol = JS_Call(env->context, symbolCotr, global, 1, &jsValue);
 
@@ -3520,9 +3520,11 @@ napi_status napi_unwrap(napi_env env, napi_value jsObject, void** result) {
     return napi_set_last_error(env, napi_object_expected, NULL, 0, NULL);
   }
 
+  // Every object carries an opaque slot, but only externals store ExternalInfo
+  // there; a function's holds engine data.
   JSClassID classId;
   void* data = JS_GetAnyOpaque(jsValue, &classId);
-  if (data != NULL) {
+  if (data != NULL && classId == env->runtime->externalClassId) {
     ExternalInfo* externalInfo = (ExternalInfo*)data;
     *result = externalInfo->data;
     return napi_ok;
@@ -3556,8 +3558,9 @@ napi_status napi_unwrap(napi_env env, napi_value jsObject, void** result) {
 napi_status napi_remove_wrap(napi_env env, napi_value jsObject, void** result) {
   CHECK_ARG(env)
   CHECK_ARG(jsObject)
-  CHECK_ARG(result)
-  *result = NULL;
+  if (result != NULL) {
+    *result = NULL;
+  }
 
   JSValue jsValue = *((JSValue*)jsObject);
 
@@ -3580,16 +3583,14 @@ napi_status napi_remove_wrap(napi_env env, napi_value jsObject, void** result) {
   JSValue external = descriptor.value;
 
   if (JS_IsObject(external)) {
-    if (result) {
-      ExternalInfo* externalInfo =
-          (ExternalInfo*)JS_GetOpaque(external, env->runtime->externalClassId);
-      if (externalInfo) {
-        *result = externalInfo->data;
-      }
-      mi_free(externalInfo);
-      JS_SetOpaque(external, NULL);
-      JS_SetOpaque(jsValue, NULL);
+    ExternalInfo* externalInfo =
+        (ExternalInfo*)JS_GetOpaque(external, env->runtime->externalClassId);
+    if (externalInfo && result != NULL) {
+      *result = externalInfo->data;
     }
+    mi_free(externalInfo);
+    JS_SetOpaque(external, NULL);
+    JS_SetOpaque(jsValue, NULL);
 
     int status =
         JS_DeleteProperty(env->context, jsValue, env->atoms.napi_external, 0);
