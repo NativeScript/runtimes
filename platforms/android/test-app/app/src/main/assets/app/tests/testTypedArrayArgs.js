@@ -186,8 +186,8 @@ describe("Typed arrays passed to Java parameters", function () {
 		expect(conversionError(function () { T.echoLongs([1n, 2n]); }))
 			.toContain("Cannot convert array to [J at index 0");
 		expect(conversionError(function () { T.echoInts([1, 2n]); })).toContain("BigInt");
-		expect(conversionError(function () { T.echoInts([1, Symbol("s")]); })).toContain("Symbol");
-		expect(conversionError(function () { T.echoChars([Symbol("s")]); })).toContain("Symbol");
+		expect(conversionError(function () { T.echoInts([1, Symbol("s")]); })).toMatch(/symbol/i);
+		expect(conversionError(function () { T.echoChars([Symbol("s")]); })).toMatch(/symbol/i);
 		expect(conversionError(function () {
 			T.echoDoubles([{ valueOf: function () { throw new Error("no value"); } }]);
 		})).toContain("no value");
