@@ -25,7 +25,7 @@
 
 ### Apple
 
-- Methods whose names only start like `alloc`, `init`, `copy` or `new` (such as `initialValue` or `copyrightHolder`), or that return something other than an object, are converted by their declared type instead of crashing or releasing their object. Regenerate metadata to pick this up.
+- **Breaking:** methods whose names only start like `alloc`, `init`, `copy` or `new` (such as `initialValue` or `copyrightHolder`), or that return something other than an object, are converted by their declared type instead of crashing or releasing their object. Regenerate metadata to pick this up.
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Node-API: calling a C function pointer to a JavaScript function after its environment is gone (for example a terminated Node worker) returns zero instead of crashing.
 - Fixed `interop.Reference` arguments failing with "Invalid Reference", and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.

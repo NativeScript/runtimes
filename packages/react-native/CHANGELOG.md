@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Methods whose names only start like `alloc`, `init`, `copy` or `new` (such as `initialValue` or `copyrightHolder`), or that return something other than an object, are converted by their declared type instead of crashing or releasing their object. Regenerate metadata to pick this up.
+- **Breaking:** methods whose names only start like `alloc`, `init`, `copy` or `new` (such as `initialValue` or `copyrightHolder`), or that return something other than an object, are converted by their declared type instead of crashing or releasing their object. Regenerate metadata to pick this up.
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
