@@ -2,9 +2,8 @@
 #define METADATA_NODE_H
 
 #include <mutex>
-#include <unordered_map>
-#include <mutex>
 #include <string>
+#include <unordered_map>
 #include "MetadataTreeNode.h"
 #include "MetadataEntry.h"
 #include "robin_hood.h"
