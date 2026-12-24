@@ -892,7 +892,13 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
     return target;
   }
 
-  // Class syntax defines methods as non-enumerable.
+  // Class syntax, also when compiled by Babel, makes the prototype read-only
+  // and its methods non-enumerable.
+  function usesClassSyntax(constructor) {
+    var descriptor = Object.getOwnPropertyDescriptor(constructor, 'prototype');
+    return !!descriptor && descriptor.writable === false;
+  }
+
   function enumerableMethods(prototype) {
     var methods = {};
     Reflect.ownKeys(prototype).forEach(function(key) {
@@ -1683,7 +1689,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 
 	      var nativeBase = nativeClassLikeHandle(baseWrapper);
 	      var prototype = constructor.prototype || {};
-      if (/^class\b/.test(Function.prototype.toString.call(constructor))) {
+      if (usesClassSyntax(constructor)) {
         prototype = enumerableMethods(prototype);
       }
       var extensionMethods =
