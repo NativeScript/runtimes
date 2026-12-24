@@ -18,6 +18,8 @@
 
 ### Apple
 
+- Node-API on QuickJS: using an object after `__releaseNativeCounterpart` throws instead of crashing.
+- QuickJS + Node-API: fixed two startup crashes (creating a symbol without a description, and `napi_unwrap` returning engine data for objects that were never wrapped).
 - Node-API: fix the JSC build on Apple failing to link (`napi_get_instance_data` undefined).
 - JSC: `napi_add_finalizer` on a wrapped object, and wrapping again after `napi_remove_wrap`, no longer fail.
 - JSC: `napi_unwrap` on a value that isn't an object returns an error instead of crashing.
