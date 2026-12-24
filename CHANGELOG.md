@@ -22,6 +22,8 @@
 
 ### Apple
 
+- **Breaking:** block parameters typed with CoreFoundation typedefs (`CMSampleBufferRef`, `CGImageRef`, `CFErrorRef`, …) arrive as bridged objects instead of pointers once metadata is regenerated. Pass them straight to native APIs, and remove pointer handling and manual `CFRetain`/`CFRelease`. Generic collection blocks are now typed with the class's type parameter.
+- **Breaking:** the minimum iOS version is now 15.0 (was 13.0).
 - QuickJS + Node-API: errors thrown as `TypeError`, `RangeError` or `SyntaxError` are now instances of those types instead of plain errors.
 - Fixed native calls such as `NSMutableArray.alloc()` occasionally returning `undefined`, calling a native class constructor without `new` (as TypeScript's ES5 classes do), and an internal `napi_external` key showing up on wrapped objects, on QuickJS with the Node-API bridge.
 - Node-API: a failed number conversion now throws on QuickJS, and a BigInt is rejected on JSC.
