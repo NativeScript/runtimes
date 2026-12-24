@@ -3243,6 +3243,9 @@ napi_status napi_create_function(napi_env env, const char* utf8name,
 
   RETURN_STATUS_IF_FALSE(!JS_IsException(functionValue), napi_pending_exception)
 
+  // Node-API functions can be called with `new`.
+  JS_SetConstructorBit(env->context, functionValue, true);
+
   if (utf8name && strcmp(utf8name, "") != 0) {
     JS_DefinePropertyValue(env->context, functionValue, env->atoms.name,
                            JS_NewString(env->context, utf8name),
