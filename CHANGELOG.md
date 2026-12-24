@@ -4,7 +4,7 @@
 
 ### Android
 
-- Node-API on QuickJS: assigning to a Kotlin or bean property calls the setter again.
+- Assigning to a Kotlin or bean property calls the setter again, on QuickJS with Node-API and on QuickJS, Hermes and JSC with JSI.
 - Pass strings across the JNI bridge as UTF-16, cache the thread's JNIEnv, resolve primitive and String call sites without the overload matcher, resolve return classes once per call site, create wrappers on the class prototype, read numeric array arguments in bulk, create `ArrayBuffer.from` without `ByteBuffer.isDirect`, and speed up object lifecycle and call paths.
 - Release Java-returned wrappers when JavaScript drops them, and release JS errors handed to Java instead of leaking a handle per throw.
 - Keep native tombstones and record runtime crash breadcrumbs.
