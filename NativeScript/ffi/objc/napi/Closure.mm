@@ -21,6 +21,7 @@
 #include <cassert>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -253,7 +254,15 @@ void invokeJSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
   napi_env env = closure->env;
 
 #ifdef ENABLE_JS_RUNTIME
-  NapiScope scope(env);
+  // Off the JS thread, native calls made by the method must keep the runtime
+  // locked: callbacks on other threads would interleave on the VM stack.
+  std::optional<NapiScope> scope;
+  std::optional<NativeCallbackScope> foreignThreadScope;
+  if (std::this_thread::get_id() == closure->jsThreadId) {
+    scope.emplace(env);
+  } else {
+    foreignThreadScope.emplace(env);
+  }
 #endif
 
   auto bridgeState = ObjCBridgeState::InstanceData(env);

@@ -23,6 +23,7 @@
 
 ### Apple
 
+- Fixed `interop.Reference` arguments failing with "Invalid Reference", a deadlock when native code calls a block on another thread, and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.
 - Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
 - A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
