@@ -4,6 +4,7 @@
 
 ### Android
 
+- Node-API on QuickJS and JSC: a typed array or `DataView` with a byte offset passes its own bytes to native code, not the start of the buffer.
 - Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
 - Fix data races on per-runtime statics (array constructors, the JSON stringify helper and the app root path) when workers start or stop.
 - JSI: fix a data race on the console timer map when workers start or stop.
@@ -19,6 +20,7 @@
 
 ### Apple
 
+- Node-API on QuickJS and JSC: native code receives the bytes of a typed array or `DataView` view, not the start of its buffer.
 - Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
 - Node-API on QuickJS: using an object after `__releaseNativeCounterpart` throws instead of crashing.
 - QuickJS + Node-API: fixed two startup crashes (creating a symbol without a description, and `napi_unwrap` returning engine data for objects that were never wrapped).
