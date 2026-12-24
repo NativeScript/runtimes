@@ -206,7 +206,10 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     CrashBreadcrumbs::OpenStore(filesRoot);
     CrashBreadcrumbs::RegisterRuntime(m_id);
 
-    Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    // Written by the first runtime only: later ones read it from other threads.
+    if (Constants::APP_ROOT_FOLDER_PATH.empty()) {
+        Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    }
 
     DEBUG_WRITE("Initializing NativeScript NAPI Runtime");
 
