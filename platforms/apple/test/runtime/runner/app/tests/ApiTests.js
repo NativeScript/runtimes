@@ -1233,6 +1233,54 @@ describe(module.id, function () {
 //         });
 //     }
 
+    it("does not give a class the accessors of a subclass property", function () {
+        if (typeof NSView === "undefined") {
+            return;
+        }
+        expect(typeof NSView.alloc().init().autoscroll).toBe("function");
+    });
+
+    it("keeps a block passed in by native code callable after the call", function () {
+        var saved = [];
+        var keep = function (block) { saved.push(block); };
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(42, keep);
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(43, keep);
+        expect(saved[0]()).toBe(42);
+        expect(saved[1]()).toBe(43);
+    });
+
+    it("keeps the declared class of a private class-cluster return value", function () {
+        var task = NSURLSession.sharedSession.webSocketTaskWithURL(NSURL.URLWithString("ws://localhost:1"));
+        expect(typeof task.sendMessageCompletionHandler).toBe("function");
+        task.cancel();
+    });
+
+    it("registers a class declared with class syntax", function () {
+        class TNSClassSyntaxObject extends NSObject {
+            classSyntaxMethod() {}
+            static ObjCExposedMethods = { classSyntaxMethod: { returns: interop.types.void } };
+        }
+        NativeClass(TNSClassSyntaxObject);
+        expect(TNSClassSyntaxObject.new().respondsToSelector("classSyntaxMethod")).toBe(true);
+        // JSC's C API doesn't pass new.target to a native constructor.
+        var isJscNodeApi = !global.__nativeScriptNativeApi &&
+            global.process && global.process.versions && global.process.versions.engine === "jsc";
+        if (!isJscNodeApi) {
+            expect(new TNSClassSyntaxObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+        }
+
+        var controller = NSObjectController.new();
+        controller.objectClass = TNSClassSyntaxObject;
+        expect(controller.newObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+    });
+
+    it("overrides a property getter with a method of the same name", function () {
+        var TNSDescribed = NSObject.extend({ description() { return "derived"; } });
+        var holder = NSMutableArray.new();
+        holder.addObject(TNSDescribed.new());
+        expect(holder.description).toContain("derived");
+    });
+
     it("copies struct fields with spread and Object.assign", function () {
         var rect = new CGRect({ origin: { x: 1, y: 2 }, size: { width: 3, height: 4 } });
         expect({ ...rect.origin }.x).toBe(1);
