@@ -15,7 +15,6 @@
 
 // Node-API entry points from node_api.h, which this tree does not vendor.
 typedef struct napi_async_context__* napi_async_context;
-typedef void(NAPI_CDECL* napi_cleanup_hook)(void* arg);
 extern "C" {
 NAPI_EXTERN napi_status NAPI_CDECL
 napi_async_init(napi_env env, napi_value async_resource,
@@ -25,10 +24,13 @@ napi_async_destroy(napi_env env, napi_async_context async_context);
 NAPI_EXTERN napi_status NAPI_CDECL napi_make_callback(
     napi_env env, napi_async_context async_context, napi_value recv,
     napi_value func, size_t argc, const napi_value* argv, napi_value* result);
-NAPI_EXTERN napi_status NAPI_CDECL napi_add_env_cleanup_hook(
-    node_api_basic_env env, napi_cleanup_hook fun, void* arg);
 }
 #endif
+
+// From node_api.h, which this tree does not vendor.
+typedef void(NAPI_CDECL* napi_cleanup_hook)(void* arg);
+extern "C" NAPI_EXTERN napi_status NAPI_CDECL napi_add_env_cleanup_hook(
+    node_api_basic_env env, napi_cleanup_hook fun, void* arg);
 
 namespace nativescript {
 

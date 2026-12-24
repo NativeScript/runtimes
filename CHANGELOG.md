@@ -23,6 +23,7 @@
 
 ### Apple
 
+- Node-API: calling a C function pointer to a JavaScript function after its environment is gone (for example a terminated Node worker) returns zero instead of crashing.
 - Fixed `interop.Reference` arguments failing with "Invalid Reference", a deadlock when native code calls a block on another thread, and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.
 - Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
