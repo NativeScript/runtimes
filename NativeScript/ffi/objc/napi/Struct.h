@@ -25,6 +25,7 @@ typedef struct StructInfo {
   uint16_t size;
   std::vector<StructFieldInfo> fields;
   napi_ref jsClass;
+  napi_ref defineFields;
 } StructInfo;
 
 StructInfo* getStructInfoFromMetadata(napi_env env, MDMetadataReader* metadata,

@@ -22,6 +22,7 @@
 
 ### Apple
 
+- Node-API: spread, `Object.assign` and `Object.keys` now copy a struct's fields.
 - Node-API: collecting a pointer during another pointer operation no longer corrupts the pointer cache (JSC and Hermes).
 - Node-API: calling a method the receiver does not implement throws a JavaScript error instead of aborting the process.
 - Blocks that native code passes to JavaScript, such as completion and decision handlers, are now copied, so they can be called after the method returns.
