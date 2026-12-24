@@ -22,6 +22,7 @@
 
 ### Apple
 
+- Metadata: a class no longer gets property accessors borrowed from a subclass's property of the same name (for example `NSView.autoscroll`).
 - **Breaking:** block parameters typed with CoreFoundation typedefs (`CMSampleBufferRef`, `CGImageRef`, `CFErrorRef`, …) arrive as bridged objects instead of pointers once metadata is regenerated. Pass them straight to native APIs, and remove pointer handling and manual `CFRetain`/`CFRelease`. Generic collection blocks are now typed with the class's type parameter.
 - **Breaking:** the minimum iOS version is now 15.0 (was 13.0).
 - QuickJS + Node-API: errors thrown as `TypeError`, `RangeError` or `SyntaxError` are now instances of those types instead of plain errors.
