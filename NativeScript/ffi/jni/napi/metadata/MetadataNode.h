@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include "MetadataTreeNode.h"
 #include "MetadataEntry.h"
 #include "robin_hood.h"
@@ -256,7 +257,8 @@ private:
     // Guards the three caches above. Held only for map access, never across the metadata reader.
     static std::mutex s_nodeCacheMutex;
     static tns::ConcurrentMap<napi_env, MetadataNodeCache *> s_metadata_node_cache;
-    static robin_hood::unordered_map<napi_env, napi_ref> s_arrayObjects;
+    static std::unordered_map<napi_env, napi_ref> s_arrayObjects;
+    static std::mutex s_arrayObjectsMutex;
 
     struct CtorCacheData {
         CtorCacheData(napi_ref _constructorFunction,

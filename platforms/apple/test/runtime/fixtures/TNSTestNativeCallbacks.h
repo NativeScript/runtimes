@@ -74,6 +74,8 @@ typedef UIView TNSPlatformView;
 + (NSString*)callRecursively:(NSString* (^)())block;
 
 + (NSString*)callOnThread:(NSString* (^)())block;
++ (void)passStackBlockReturning:(NSInteger)value
+                       consumer:(void (^)(NSInteger (^block)(void)))consumer;
 
 - (void (^)())getBlock;
 - (void (^)())getBlockFromNative;

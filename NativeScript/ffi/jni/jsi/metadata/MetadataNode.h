@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include "MetadataTreeNode.h"
 #include "MetadataEntry.h"
 #include "robin_hood.h"
@@ -274,7 +275,8 @@ private:
     static std::mutex s_nodeCacheMutex;
     // Both keyed by JsRuntime::identity(); &rt is not stable across callbacks.
     static tns::ConcurrentMap<const void *, MetadataNodeCache *> s_metadata_node_cache;
-    static robin_hood::unordered_map<const void *, JsValue> s_arrayObjects;
+    static std::unordered_map<const void *, JsValue> s_arrayObjects;
+    static std::mutex s_arrayObjectsMutex;
 
     // An owned engine handle replaces every napi_ref below: it survives handle
     // scopes and is released by destroying/erasing the owner, so there are no

@@ -1,3 +1,5 @@
+#include <mutex>
+#include <unordered_map>
 #include "GlobalHelpers.h"
 #include "ArgConverter.h"
 #include "CallbackHandlers.h"
@@ -11,14 +13,22 @@
 
 using namespace std;
 
-static robin_hood::unordered_map<napi_env, napi_ref> envToPersistentSmartJSONStringify = robin_hood::unordered_map<napi_env, napi_ref>();
+static std::unordered_map<napi_env, napi_ref> envToPersistentSmartJSONStringify;
+static std::mutex s_smartStringifyMutex;
 
 napi_value GetSmartJSONStringifyFunction(napi_env env) {
     napi_status status;
-    auto it = envToPersistentSmartJSONStringify.find(env);
-    if (it != envToPersistentSmartJSONStringify.end()) {
+    napi_ref cached = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
+        auto it = envToPersistentSmartJSONStringify.find(env);
+        if (it != envToPersistentSmartJSONStringify.end()) {
+            cached = it->second;
+        }
+    }
+    if (cached != nullptr) {
         napi_value smartStringifyFunction;
-        NAPI_GUARD(napi_get_reference_value(env, it->second, &smartStringifyFunction)) {
+        NAPI_GUARD(napi_get_reference_value(env, cached, &smartStringifyFunction)) {
             return nullptr;
         }
         return smartStringifyFunction;
@@ -74,7 +84,10 @@ napi_value GetSmartJSONStringifyFunction(napi_env env) {
         return nullptr;
     }
 
-    envToPersistentSmartJSONStringify.emplace(env, smartStringifyPersistentFunction);
+    {
+        std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
+        envToPersistentSmartJSONStringify.emplace(env, smartStringifyPersistentFunction);
+    }
 
     return result;
 }
@@ -243,9 +256,10 @@ std::vector<tns::JsStacktraceFrame> tns::BuildStacktraceFrames(napi_env env, nap
 
 void tns::GlobalHelpers::onDisposeEnv(napi_env env) {
     napi_status status;
+    std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
     auto found = envToPersistentSmartJSONStringify.find(env);
     if (found != envToPersistentSmartJSONStringify.end()) {
         NAPI_GUARD(napi_delete_reference(env, found->second)) {}
+        envToPersistentSmartJSONStringify.erase(found);
     }
-    envToPersistentSmartJSONStringify.erase(env);
 }
