@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
 - A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
 - Blocks that native code passes to JavaScript, such as completion and decision handlers, are now copied, so they can be called after the method returns.
