@@ -136,6 +136,7 @@ class DetachedFunctionPointers final {
   DetachedFunctionPointers(const DetachedFunctionPointers&) = delete;
   DetachedFunctionPointers& operator=(const DetachedFunctionPointers&) = delete;
 
+  // Returns null when a callback is rejected, with the error pending.
   const napi_value* replaceArguments(napi_env env, CFunction* function, const napi_value* args) {
     args_.assign(args, args + function->cif->argc);
     for (size_t i = 0; i < args_.size(); i++) {
@@ -144,10 +145,15 @@ class DetachedFunctionPointers final {
       if (closure == nullptr) {
         continue;
       }
-      if (function->functionPointerUse == FunctionPointerUse::Once) {
+      bool rejected = false;
+      napi_is_exception_pending(env, &rejected);
+      if (function->functionPointerUse == FunctionPointerUse::Once && !rejected) {
         closure->releaseAfterCall = true;
       } else {
         closures_.push_back(closure);
+      }
+      if (rejected) {
+        return nullptr;
       }
       napi_create_bigint_uint64(env, reinterpret_cast<uintptr_t>(closure->fnptr), &args_[i]);
     }
@@ -402,6 +408,9 @@ napi_value CFunction::jsCallDirect(napi_env env, MDSectionOffset offset,
   DetachedFunctionPointers functionPointers;
   if (func->functionPointerUse != FunctionPointerUse::Unknown) {
     invocationArgs = functionPointers.replaceArguments(env, func, invocationArgs);
+    if (invocationArgs == nullptr) {
+      return nullptr;
+    }
   }
 
   uint32_t toJSFlags = kCStringAsReference;

@@ -12,6 +12,8 @@ npm install @nativescript/macos-node-api
 
 See [examples](https://github.com/NativeScript/runtime-node-api/tree/main/platforms/apple/examples) in the repo. Best run on Node.js for now.
 
+JS callbacks that native code calls from another thread run on the JS thread while the caller waits. Wrap a callback that returns `void` in `interop.nonBlocking(fn)` to queue it on the JS thread and let the caller return right away.
+
 ## Contributing
 
 To build `@nativescript/macos-node-api` for yourself:

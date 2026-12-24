@@ -30,6 +30,30 @@ class NapiScope {
   napi_handle_scope napiHandleScope_;
 };
 
+int js_env_lock_depth(napi_env env);
+
+// Releases every level of the env lock this thread holds, so other threads
+// can enter JS while this one runs native code. Multithreaded mode only.
+class NapiUnlockScope {
+ public:
+  explicit NapiUnlockScope(napi_env env) : env_(env) {
+    if (!js_releases_lock_in_native_calls()) return;
+    depth_ = js_env_lock_depth(env_);
+    for (int i = 0; i < depth_; i++) js_unlock_env(env_);
+  }
+
+  ~NapiUnlockScope() {
+    for (int i = 0; i < depth_; i++) js_lock_env(env_);
+  }
+
+  NapiUnlockScope(const NapiUnlockScope&) = delete;
+  NapiUnlockScope& operator=(const NapiUnlockScope&) = delete;
+
+ private:
+  napi_env env_;
+  int depth_ = 0;
+};
+
 #define JSEnterScope
 
 #endif  // TEST_APP_JSR_H

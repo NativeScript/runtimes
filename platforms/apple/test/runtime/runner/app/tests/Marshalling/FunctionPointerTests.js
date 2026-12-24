@@ -21,10 +21,9 @@ describe(module.id, function () {
     });
 
     it("SimpleFunctionPointerCallbackThread", function () {
-        if (!global.process ||
-            !global.process.versions ||
-            global.process.versions.engine !== "hermes") {
-            pending("Same-thread callback dispatch currently requires the Hermes thread-safe runtime.");
+        var appConfig = require("../../package.json");
+        if (!(appConfig.ios && appConfig.ios.enableMultithreadedJavascript)) {
+            pending("Needs ios.enableMultithreadedJavascript.");
         }
 
         var result = functionWithSimpleFunctionPointerOnBackground(function (nativeCallerWasMainThread) {

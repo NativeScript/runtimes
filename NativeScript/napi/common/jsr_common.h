@@ -7,6 +7,10 @@
 
 #include "js_native_api.h"
 
+#include <atomic>
+#include <mutex>
+#include <thread>
+
 typedef struct jsr_ns_runtime__ *jsr_ns_runtime;
 
 napi_status js_create_runtime(jsr_ns_runtime* runtime);
@@ -14,6 +18,59 @@ napi_status js_create_napi_env(napi_env* env, jsr_ns_runtime runtime);
 napi_status js_set_runtime_flags(const char* flags);
 napi_status js_lock_env(napi_env env);
 napi_status js_unlock_env(napi_env env);
+
+// Multithreaded mode (the app's enableMultithreadedJavascript setting): native
+// code may enter JS from any thread under the env lock, and each engine's
+// NapiUnlockScope releases that lock while the runtime's own thread runs
+// native code. Callbacks from other threads keep the lock until they return,
+// so a nested entry always unwinds before the runtime thread resumes; engines
+// with a single interpreter stack per runtime rely on that order.
+inline std::atomic<bool>& js_multithreaded_flag() {
+  static std::atomic<bool> flag{false};
+  return flag;
+}
+inline void js_set_multithreaded(bool enabled) {
+  js_multithreaded_flag().store(enabled, std::memory_order_relaxed);
+}
+inline bool js_is_multithreaded() {
+  return js_multithreaded_flag().load(std::memory_order_relaxed);
+}
+inline bool& js_runtime_thread_flag() {
+  static thread_local bool isRuntimeThread = false;
+  return isRuntimeThread;
+}
+inline void js_mark_runtime_thread() { js_runtime_thread_flag() = true; }
+inline bool js_releases_lock_in_native_calls() {
+  return js_runtime_thread_flag() && js_is_multithreaded();
+}
+
+// Recursive env lock that knows how many levels the calling thread holds.
+class JsEnvLock {
+ public:
+  void lock() {
+    mutex_.lock();
+    if (depth_++ == 0) {
+      owner_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+    }
+  }
+  void unlock() {
+    if (--depth_ == 0) {
+      owner_.store(std::thread::id(), std::memory_order_relaxed);
+    }
+    mutex_.unlock();
+  }
+  int heldDepth() const {
+    return owner_.load(std::memory_order_relaxed) == std::this_thread::get_id()
+               ? depth_
+               : 0;
+  }
+
+ private:
+  std::recursive_mutex mutex_;
+  std::atomic<std::thread::id> owner_{};
+  int depth_ = 0;
+};
+
 napi_status js_free_napi_env(napi_env env);
 napi_status js_free_runtime(jsr_ns_runtime runtime);
 napi_status js_execute_script(napi_env env,

@@ -40,7 +40,9 @@ void reportNativeCallbackError(napi_env env, napi_value error);
 
 namespace detail {
 
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
+#if defined(ENABLE_JS_RUNTIME)
+// Callbacks running on a native thread other than the JS thread, which is
+// only done in multithreaded mode.
 inline thread_local int native_caller_thread_callback_depth = 0;
 #endif
 
@@ -136,120 +138,63 @@ class HandleScopeGuard final {
 }  // namespace detail
 
 inline bool isNativeCallerThreadCallbackActive() {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
+#if defined(ENABLE_JS_RUNTIME)
   return detail::native_caller_thread_callback_depth > 0;
 #else
   return false;
 #endif
 }
 
-// Hermes runs behind a lock that native calls release, so any thread can enter
-// it. Forwarding to the JS thread would deadlock while that thread waits.
+// Callbacks from other threads run on the calling thread under the env lock
+// instead of on the JS thread.
 inline bool shouldInvokeCallbackOnNativeCallerThread() {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-  return true;
+#if defined(ENABLE_JS_RUNTIME)
+  return js_is_multithreaded();
 #else
   return false;
 #endif
 }
 
+// Generated dispatch reads JS arguments inside the native call, so it can't
+// run while the env lock is released.
+inline bool nativeCallsReleaseEnvLock() {
+#if defined(ENABLE_JS_RUNTIME)
+  return js_is_multithreaded();
+#else
+  return false;
+#endif
+}
+
+// Wraps a call from JS into native code: releases the env lock in
+// multithreaded mode, and on Node-API hosts marks JS as being on the stack.
 class NativeCallRuntimeUnlockScope final {
  public:
-  explicit NativeCallRuntimeUnlockScope(napi_env env) {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-    if (isNativeCallerThreadCallbackActive()) {
-      return;
-    }
-
-    JSR* runtime = JSR::ForEnv(env);
-    if (runtime == nullptr) {
-      return;
-    }
-
-    jsr_ = runtime;
-    unlockedDepth_ = js_current_env_lock_depth(env);
-    for (int i = 0; i < unlockedDepth_; i++) {
-      jsr_->unlock();
-    }
-    if (unlockedDepth_ == 0 && jsr_->runtime != nullptr) {
-      auto* runtime = jsr_->runtime.get();
-      runtime->unlock();
-      relockRuntime_ = [runtime]() { runtime->lock(); };
-      unlockedRuntime_ = true;
-    }
+#if defined(ENABLE_JS_RUNTIME)
+  explicit NativeCallRuntimeUnlockScope(napi_env env) : unlock_(env) {}
 #else
-    (void)env;
-#if !defined(ENABLE_JS_RUNTIME)
+  explicit NativeCallRuntimeUnlockScope(napi_env) {
     detail::napi_native_call_depth += 1;
-#endif
-#endif
   }
-
-  ~NativeCallRuntimeUnlockScope() {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-    if (jsr_ != nullptr) {
-      for (int i = 0; i < unlockedDepth_; i++) {
-        jsr_->lock();
-      }
-    }
-    if (unlockedRuntime_ && relockRuntime_) {
-      relockRuntime_();
-    }
-#elif !defined(ENABLE_JS_RUNTIME)
-    detail::napi_native_call_depth -= 1;
+  ~NativeCallRuntimeUnlockScope() { detail::napi_native_call_depth -= 1; }
 #endif
-  }
 
   NativeCallRuntimeUnlockScope(const NativeCallRuntimeUnlockScope&) = delete;
   NativeCallRuntimeUnlockScope& operator=(const NativeCallRuntimeUnlockScope&) =
       delete;
 
+#if defined(ENABLE_JS_RUNTIME)
  private:
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-  JSR* jsr_ = nullptr;
-  std::function<void()> relockRuntime_;
+  NapiUnlockScope unlock_;
 #endif
-  int unlockedDepth_ = 0;
-  bool unlockedRuntime_ = false;
 };
 
 class NativeCallbackScope final {
  public:
-  explicit NativeCallbackScope(napi_env env) : env_(env) {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-    if (isNativeCallerThreadCallbackActive() ||
-        js_current_env_lock_depth(env_) > 0) {
-      napi_open_handle_scope(env_, &napiHandleScope_);
-      return;
-    }
-
-    JSR* runtime = JSR::ForEnv(env_);
-    if (runtime != nullptr) {
-      jsr_ = runtime;
-      jsr_->lock();
-      detail::native_caller_thread_callback_depth += 1;
-      napi_open_handle_scope(env_, &napiHandleScope_);
-      return;
-    }
-#endif
 #if defined(ENABLE_JS_RUNTIME)
-    napiScope_ = std::make_unique<NapiScope>(env_);
+  explicit NativeCallbackScope(napi_env env) : scope_(env) {}
 #else
-    (void)env_;
+  explicit NativeCallbackScope(napi_env) {}
 #endif
-  }
-
-  ~NativeCallbackScope() {
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-    if (napiHandleScope_ != nullptr) {
-      napi_close_handle_scope(env_, napiHandleScope_);
-    }
-    if (jsr_ != nullptr) {
-      detail::native_caller_thread_callback_depth -= 1;
-      jsr_->unlock();
-    }
-#endif
-  }
 
   NativeCallbackScope(const NativeCallbackScope&) = delete;
   NativeCallbackScope& operator=(const NativeCallbackScope&) = delete;
@@ -325,14 +270,9 @@ class NativeCallbackScope final {
   }
 #endif  // !ENABLE_JS_RUNTIME
 
- private:
-  napi_env env_;
-#if defined(ENABLE_JS_RUNTIME) && defined(TARGET_ENGINE_HERMES)
-  JSR* jsr_ = nullptr;
-  napi_handle_scope napiHandleScope_ = nullptr;
-#endif
 #if defined(ENABLE_JS_RUNTIME)
-  std::unique_ptr<NapiScope> napiScope_;
+ private:
+  NapiScope scope_;
 #endif
 };
 

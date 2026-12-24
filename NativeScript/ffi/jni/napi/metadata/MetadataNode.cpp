@@ -539,7 +539,24 @@ napi_value MetadataNode::GetImplementationObject(napi_env env, napi_value object
                             &implementationObject)) {}
 
     if (implementationObject != nullptr && !napi_util::is_undefined(env, implementationObject)) {
-        return implementationObject;
+        if (!napi_util::is_of_type(env, implementationObject, napi_string)) {
+            return implementationObject;
+        }
+
+        // An inherited class name: its owner is the implementation object.
+        napi_value key;
+        NAPI_GUARD(napi_create_string_utf8(env, CLASS_IMPLEMENTATION_OBJECT, NAPI_AUTO_LENGTH, &key)) {}
+        bool isOwner = false;
+        while (!isOwner) {
+            currentPrototype = napi_util::getPrototypeOf(env, currentPrototype);
+            if (currentPrototype == nullptr || napi_util::is_null_or_undefined(env, currentPrototype)) {
+                return nullptr;
+            }
+            NAPI_GUARD(napi_has_own_property(env, currentPrototype, key, &isOwner)) {
+                return nullptr;
+            }
+        }
+        return currentPrototype;
     }
 
     bool hasProperty;

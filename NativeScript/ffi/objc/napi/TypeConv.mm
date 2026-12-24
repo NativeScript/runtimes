@@ -2018,6 +2018,7 @@ class FunctionPointerTypeConv : public TypeConv {
         auto bridgeState = ObjCBridgeState::InstanceData(env);
         auto closure = new Closure(env, bridgeState->metadata, signatureOffset, false);
         closure->func = make_ref(env, value);
+        applyClosureCallbackPolicy(env, closure, value);
         napi_remove_wrap(env, value, nullptr);
         napi_ref ref;
         napi_wrap(env, value, closure->fnptr, function_pointer_finalize, closure, &ref);
@@ -2047,6 +2048,7 @@ Closure* createDetachedFunctionPointer(napi_env env, TypeConv* type, napi_value 
   auto closure = new Closure(env, ObjCBridgeState::InstanceData(env)->metadata,
                              static_cast<FunctionPointerTypeConv*>(type)->signatureOffset, false);
   closure->func = make_ref(env, value);
+  applyClosureCallbackPolicy(env, closure, value);
   return closure;
 }
 

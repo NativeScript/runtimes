@@ -21,6 +21,25 @@ using namespace nativescript;
 
 @implementation NativeScript
 
+static bool readEnableMultithreadedJavascript() {
+  NSString* path = [@(RuntimeConfig.ApplicationPath.c_str())
+      stringByAppendingPathComponent:@"package.json"];
+  NSData* data = [NSData dataWithContentsOfFile:path];
+  if (data == nil) {
+    return false;
+  }
+  id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![json isKindOfClass:[NSDictionary class]]) {
+    return false;
+  }
+  id ios = json[@"ios"];
+  if (![ios isKindOfClass:[NSDictionary class]]) {
+    return false;
+  }
+  id enabled = ios[@"enableMultithreadedJavascript"];
+  return [enabled isKindOfClass:[NSNumber class]] && [enabled boolValue];
+}
+
 extern char defaultStartOfMetadataSection __asm("section$start$__DATA$__TNSMetadata");
 
 // Raw pointer, not unique_ptr: at process exit, static-destruction order is
@@ -153,6 +172,7 @@ static void resetRuntime() {
       RuntimeConfig.ApplicationPath =
           [[config.BaseDir stringByAppendingPathComponent:@"app"] UTF8String];
     }
+    js_set_multithreaded(readEnableMultithreadedJavascript());
     RuntimeConfig.Arguments.clear();
     if (config.Arguments != nullptr && config.ArgumentsCount > 0) {
       RuntimeConfig.Arguments.reserve((size_t)config.ArgumentsCount);

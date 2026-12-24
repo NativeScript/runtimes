@@ -20,12 +20,14 @@
 - Convert typed arrays passed to Java calls, and surface throwing getters during bulk number reads on every engine.
 - Convert values assigned to primitive array elements like the V8 runtime, and throw to JS when that conversion throws.
 - Skip the V8 ES module cleanup the Android build does not link.
+- With `enableMultithreadedJavascript`, the runtime thread releases the engine while it runs Java code, so a callback from another thread no longer deadlocks when JS is waiting for that thread. Every engine, Node-API and JSI.
+- Add `__nonBlocking(fn)`: when Java calls the wrapped `void` method from another thread, it is queued on the runtime thread and the caller returns without waiting.
 
 ### Apple
 
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Node-API: calling a C function pointer to a JavaScript function after its environment is gone (for example a terminated Node worker) returns zero instead of crashing.
-- Fixed `interop.Reference` arguments failing with "Invalid Reference", a deadlock when native code calls a block on another thread, and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.
+- Fixed `interop.Reference` arguments failing with "Invalid Reference", and a crash when several threads call JavaScript methods, on Hermes with the Node-API bridge.
 - Spread, `Object.assign` and `Object.keys` now copy a struct's fields on the engine bridges.
 - A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
 - A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
@@ -58,3 +60,6 @@
 - Node-API: JS methods and C function pointers that native code calls from another thread run on the JS thread, like blocks, instead of aborting the host, and callbacks still queued when a worker terminates no longer abort the process.
 - Add `__releaseNativeCounterpart(obj)`, as on Android: it releases the native object behind a wrapper now instead of when the wrapper is collected. Later use of the wrapper throws, and releasing it again does nothing.
 - Hermes: bridge objects stay in the runtime that created them and the bridge survives that runtime's teardown.
+- Add `ios.enableMultithreadedJavascript` (package.json, default off), as on Android: callbacks from other threads run on the calling thread under the engine lock, and the runtime thread releases the engine while it runs native code, so a callback no longer deadlocks when JS is waiting for its thread. Every engine. Hermes used to do this unconditionally and now follows the setting; with it off, callbacks run on the JS thread and the caller waits.
+- Add `interop.nonBlocking(fn)`: when native code calls the wrapped `void` callback from another thread, it is queued on the JS thread and the caller returns without waiting. Arguments are copied or retained. Also in Node, Bun and Deno.
+- Zero-argument `void` blocks called from another thread wait for JS again instead of being queued; use `interop.nonBlocking` to queue them.

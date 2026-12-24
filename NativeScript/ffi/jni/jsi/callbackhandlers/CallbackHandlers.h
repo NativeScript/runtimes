@@ -146,6 +146,15 @@ namespace tns {
         static JsValue ReleaseNativeCounterpartCallback(JsRuntime &rt, const JsValue &thisVal,
                                                         const JsValue *args, size_t argc);
 
+        // __nonBlocking(fn): a Java call of fn from another thread posts it to the
+        // runtime thread and returns without waiting. Void methods only.
+        static JsValue NonBlockingCallback(JsRuntime &rt, const JsValue &thisVal,
+                                           const JsValue *args, size_t argc);
+
+        // Tells Java which methods of the implementation object are non-blocking.
+        static void RegisterNonBlockingMethods(JsRuntime &rt, const JsValue &implementationObject,
+                                               int javaObjectID);
+
         static JsValue FindClass(JsRuntime &rt, const char *name);
 
 // Worker. Not built for a guest -- see the definitions in CallbackHandlers.cpp.
@@ -254,6 +263,8 @@ namespace tns {
         static jfieldID CURRENT_OBJECTCLASS_FIELD_ID;
 
         static jmethodID REGISTER_CONSTRUCTED_INSTANCE_ID;
+
+        static jmethodID REGISTER_NON_BLOCKING_METHODS_ID;
 
         static jmethodID GET_TYPE_METADATA;
 

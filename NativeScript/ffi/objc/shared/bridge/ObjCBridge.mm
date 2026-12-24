@@ -1,5 +1,4 @@
 thread_local int gSynchronousNativeInvocationDepth = 0;
-thread_local int gNativeCallerThreadEngineCallbackDepth = 0;
 thread_local std::vector<std::string*> gNativeCallbackExceptionCaptureStack;
 std::atomic<int> gActiveSynchronousNativeInvocationDepth{0};
 
@@ -16,22 +15,6 @@ class ScopedNativeApiSynchronousInvocation final {
     gActiveSynchronousNativeInvocationDepth.fetch_sub(1,
                                                       std::memory_order_acq_rel);
   }
-};
-
-class ScopedNativeCallerThreadEngineCallback final {
- public:
-  ScopedNativeCallerThreadEngineCallback() {
-    gNativeCallerThreadEngineCallbackDepth += 1;
-  }
-
-  ~ScopedNativeCallerThreadEngineCallback() {
-    gNativeCallerThreadEngineCallbackDepth -= 1;
-  }
-
-  ScopedNativeCallerThreadEngineCallback(
-      const ScopedNativeCallerThreadEngineCallback&) = delete;
-  ScopedNativeCallerThreadEngineCallback& operator=(
-      const ScopedNativeCallerThreadEngineCallback&) = delete;
 };
 
 class ScopedNativeCallbackExceptionCapture final {
@@ -91,8 +74,7 @@ void performNativeInvocation(Runtime& runtime,
     }
   };
 
-  bool skipInvoker = gNativeCallerThreadEngineCallbackDepth > 0;
-  if (invoker && !skipInvoker) {
+  if (invoker) {
     invoker(run);
   } else {
     run();

@@ -1,6 +1,7 @@
 //
 // Created by Ammar Ahmed on 20/09/2024.
 //
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <string>
@@ -105,6 +106,10 @@ void CallbackHandlers::Init(napi_env env) {
     REGISTER_CONSTRUCTED_INSTANCE_ID = jEnv.GetMethodID(RUNTIME_CLASS, "registerConstructedInstance",
                                                         "(Ljava/lang/Object;I)J");
     assert(REGISTER_CONSTRUCTED_INSTANCE_ID != nullptr);
+
+    REGISTER_NON_BLOCKING_METHODS_ID = jEnv.GetMethodID(RUNTIME_CLASS, "registerNonBlockingMethods",
+                                                        "(I[Ljava/lang/String;)V");
+    assert(REGISTER_NON_BLOCKING_METHODS_ID != nullptr);
 
     GET_TYPE_METADATA = jEnv.GetStaticMethodID(RUNTIME_CLASS, "getTypeMetadata",
                                                "(Ljava/lang/String;I)[Ljava/lang/String;");
@@ -363,24 +368,30 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
 
     switch (retType) {
         case MethodReturnType::Void: {
-            if (isStatic) {
-                jEnv.CallStaticVoidMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                jEnv.CallNonvirtualVoidMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                jEnv.CallVoidMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    jEnv.CallStaticVoidMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    jEnv.CallNonvirtualVoidMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    jEnv.CallVoidMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
             returnValue = nullptr;
             break;
         }
         case MethodReturnType::Boolean: {
             jboolean result;
-            if (isStatic) {
-                result = jEnv.CallStaticBooleanMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualBooleanMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallBooleanMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticBooleanMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualBooleanMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallBooleanMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
             NAPI_GUARD(napi_get_boolean(env, result != 0, &returnValue)) { return nullptr; }
@@ -388,12 +399,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
         }
         case MethodReturnType::Byte: {
             jbyte result;
-            if (isStatic) {
-                result = jEnv.CallStaticByteMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualByteMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallByteMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticByteMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualByteMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallByteMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
             NAPI_GUARD(napi_create_int32(env, result, &returnValue)) { return nullptr; }
@@ -401,12 +415,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
         }
         case MethodReturnType::Char: {
             jchar result;
-            if (isStatic) {
-                result = jEnv.CallStaticCharMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualCharMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallCharMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticCharMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualCharMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallCharMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
             returnValue = ArgConverter::convertToJsString(env, &result, 1);
@@ -414,12 +431,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
         }
         case MethodReturnType::Short: {
             jshort result;
-            if (isStatic) {
-                result = jEnv.CallStaticShortMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualShortMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallShortMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticShortMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualShortMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallShortMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
             NAPI_GUARD(napi_create_int32(env, result, &returnValue)) { return nullptr; }
@@ -428,12 +448,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
         }
         case MethodReturnType::Int: {
             jint result;
-            if (isStatic) {
-                result = jEnv.CallStaticIntMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualIntMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallIntMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticIntMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualIntMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallIntMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
             NAPI_GUARD(napi_create_int32(env, result, &returnValue)) { return nullptr; }
             break;
@@ -441,36 +464,45 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
         }
         case MethodReturnType::Long: {
             jlong result;
-            if (isStatic) {
-                result = jEnv.CallStaticLongMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualLongMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallLongMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticLongMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualLongMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallLongMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
             returnValue = ArgConverter::ConvertFromJavaLong(env, result);
             break;
         }
         case MethodReturnType::Float: {
             jfloat result;
-            if (isStatic) {
-                result = jEnv.CallStaticFloatMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualFloatMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallFloatMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticFloatMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualFloatMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallFloatMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
             NAPI_GUARD(napi_create_double(env, (double) result, &returnValue)) { return nullptr; }
             break;
         }
         case MethodReturnType::Double: {
             jdouble result;
-            if (isStatic) {
-                result = jEnv.CallStaticDoubleMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualDoubleMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallDoubleMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticDoubleMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualDoubleMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallDoubleMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
             NAPI_GUARD(napi_create_double(env, (double) result, &returnValue)) { return nullptr; }
             break;
@@ -479,12 +511,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
             jobject result = nullptr;
             bool exceptionOccurred;
 
-            if (isStatic) {
-                result = jEnv.CallStaticObjectMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualObjectMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallObjectMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticObjectMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualObjectMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallObjectMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
             if (result != nullptr) {
@@ -500,12 +535,15 @@ napi_value CallbackHandlers::CallJavaMethod(napi_env env, napi_value caller, con
             jobject result = nullptr;
             bool exceptionOccurred;
 
-            if (isStatic) {
-                result = jEnv.CallStaticObjectMethodA(clazz, mid, javaArgs);
-            } else if (isSuper) {
-                result = jEnv.CallNonvirtualObjectMethodA(callerJavaObject, clazz, mid, javaArgs);
-            } else {
-                result = jEnv.CallObjectMethodA(callerJavaObject, mid, javaArgs);
+            {
+                NapiUnlockScope unlock(env);
+                if (isStatic) {
+                    result = jEnv.CallStaticObjectMethodA(clazz, mid, javaArgs);
+                } else if (isSuper) {
+                    result = jEnv.CallNonvirtualObjectMethodA(callerJavaObject, clazz, mid, javaArgs);
+                } else {
+                    result = jEnv.CallObjectMethodA(callerJavaObject, mid, javaArgs);
+                }
             }
 
 
@@ -614,6 +652,7 @@ bool CallbackHandlers::RegisterInstance(napi_env env, napi_value jsObject,
     int javaObjectID = objectManager->GenerateNewObjectID();
 
     objectManager->Link(jsObject, javaObjectID, nullptr, node);
+    RegisterNonBlockingMethods(env, implementationObject, javaObjectID);
 
     // resolve constructor
     const auto &mi = MethodCache::ResolveConstructorSignature(env, argWrapper, fullClassName,
@@ -624,6 +663,7 @@ bool CallbackHandlers::RegisterInstance(napi_env env, napi_value jsObject,
         ConstructionScope construction(runtime->GetJavaRuntime(), javaObjectID, generatedJavaClass);
 
         if (argWrapper.type == ArgType::Interface) {
+            NapiUnlockScope unlock(env);
             instance = jEnv.NewObject(generatedJavaClass, mi.mid);
         } else {
             // resolve arguments before passing them on to the constructor
@@ -634,6 +674,7 @@ bool CallbackHandlers::RegisterInstance(napi_env env, napi_value jsObject,
             JsArgConverter argConverter(env, argWrapper.argv, argWrapper.argc, mi.signature);
             auto ctorArgs = argConverter.ToArgs();
 
+            NapiUnlockScope unlock(env);
             instance = jEnv.NewObjectA(generatedJavaClass, mi.mid, ctorArgs);
         }
     }
@@ -1078,6 +1119,66 @@ CallbackHandlers::ReleaseNativeCounterpartCallback(napi_env env, napi_callback_i
 
     Runtime::GetRuntime(env)->GetObjectManager()->ReleaseNativeObject(env, argv[0]);
     return napi_util::undefined(env);
+}
+
+namespace {
+const char *const kCallbackThreadProperty = "__nativeScriptCallbackThread";
+std::atomic<bool> s_nonBlockingUsed{false};
+}
+
+napi_value CallbackHandlers::NonBlockingCallback(napi_env env, napi_callback_info info) {
+    NAPI_CALLBACK_BEGIN_VARGS_FAST(1)
+
+    if (argc < 1 || !napi_util::is_of_type(env, argv[0], napi_function)) {
+        napi_throw_type_error(env, nullptr, "__nonBlocking expects a function.");
+        return nullptr;
+    }
+
+    napi_value mode;
+    napi_create_string_utf8(env, "nonBlocking", NAPI_AUTO_LENGTH, &mode);
+    napi_property_descriptor desc = {kCallbackThreadProperty, nullptr, nullptr, nullptr,
+                                     nullptr, mode,
+                                     (napi_property_attributes) (napi_writable | napi_configurable),
+                                     nullptr};
+    napi_define_properties(env, argv[0], 1, &desc);
+    s_nonBlockingUsed.store(true, std::memory_order_relaxed);
+    return argv[0];
+}
+
+void CallbackHandlers::RegisterNonBlockingMethods(napi_env env, napi_value implementationObject,
+                                                  int javaObjectID) {
+    if (!s_nonBlockingUsed.load(std::memory_order_relaxed) ||
+        napi_util::is_null_or_undefined(env, implementationObject)) {
+        return;
+    }
+
+    vector<string> nonBlocking;
+    for (const auto &name: CollectMethodOverrideNames(env, implementationObject, true)) {
+        napi_value method;
+        if (napi_get_named_property(env, implementationObject, name.c_str(), &method) != napi_ok ||
+            !napi_util::is_of_type(env, method, napi_function)) {
+            continue;
+        }
+        napi_value mode;
+        if (napi_get_named_property(env, method, kCallbackThreadProperty, &mode) == napi_ok &&
+            napi_util::is_of_type(env, mode, napi_string) &&
+            ArgConverter::ConvertToString(env, mode) == "nonBlocking") {
+            nonBlocking.push_back(name);
+        }
+    }
+    if (nonBlocking.empty()) {
+        return;
+    }
+
+    JEnv jEnv;
+    jobjectArray names = GetJavaStringArray(jEnv, (int) nonBlocking.size());
+    for (size_t i = 0; i < nonBlocking.size(); i++) {
+        JniLocalRef name(jEnv.NewStringUTF(nonBlocking[i].c_str()));
+        jEnv.SetObjectArrayElement(names, (jsize) i, name);
+    }
+    jEnv.CallVoidMethod(Runtime::GetRuntime(env)->GetJavaRuntime(),
+                        REGISTER_NON_BLOCKING_METHODS_ID, javaObjectID, names);
+    jEnv.DeleteGlobalRef(names);
 }
 
 void CallbackHandlers::validateProvidedArgumentsLength(napi_env env, napi_callback_info info,
@@ -1942,6 +2043,7 @@ jfieldID CallbackHandlers::CURRENT_OBJECTID_FIELD_ID = nullptr;
 jfieldID CallbackHandlers::CURRENT_OBJECTCLASS_FIELD_ID = nullptr;
 jmethodID CallbackHandlers::RESOLVE_CLASS_METHOD_ID = nullptr;
 jmethodID CallbackHandlers::REGISTER_CONSTRUCTED_INSTANCE_ID = nullptr;
+jmethodID CallbackHandlers::REGISTER_NON_BLOCKING_METHODS_ID = nullptr;
 jmethodID CallbackHandlers::GET_TYPE_METADATA = nullptr;
 jmethodID CallbackHandlers::ENABLE_VERBOSE_LOGGING_METHOD_ID = nullptr;
 jmethodID CallbackHandlers::DISABLE_VERBOSE_LOGGING_METHOD_ID = nullptr;

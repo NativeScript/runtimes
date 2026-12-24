@@ -1,4 +1,5 @@
 #include "Block.h"
+#include "CallbackThreading.h"
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <cstdint>
@@ -192,6 +193,7 @@ napi_value callFunctionPointerAsCFunctionDirect(napi_env env, nativescript::Func
       ensureFunctionPointerPreparedInvoker(ref, nativescript::SignatureCallKind::CFunction);
 
   @try {
+    nativescript::NativeCallRuntimeUnlockScope unlockRuntime(env);
     if (preparedInvoker != nullptr) {
       preparedInvoker(ref->function, avalues, rvalue);
     } else {
@@ -274,6 +276,7 @@ napi_value callFunctionPointerAsBlockDirect(napi_env env, nativescript::Function
       ref, nativescript::SignatureCallKind::BlockInvoke);
 
   @try {
+    nativescript::NativeCallRuntimeUnlockScope unlockRuntime(env);
     if (preparedInvoker != nullptr) {
       preparedInvoker(block->invoke, avalues, rvalue);
     } else {
@@ -451,6 +454,7 @@ id registerBlock(napi_env env, Closure* closure, napi_value callback) {
   block->closure = closure;
 
   closure->func = make_ref(env, callback, 1);
+  applyClosureCallbackPolicy(env, closure, callback);
 
   // Expose the native block pointer on the JS callback so interop.handleof/sizeof
   // can resolve pointers for blocks that round-trip through Objective-C.

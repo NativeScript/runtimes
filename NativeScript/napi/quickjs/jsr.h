@@ -14,7 +14,7 @@
 class JSR {
  public:
   JSR();
-  std::recursive_mutex js_mutex;
+  JsEnvLock js_mutex;
   // Drain the pending-job queue once the outermost host scope unwinds.
   int jsEnterState = 0;
   void lock() { js_mutex.lock(); }
@@ -57,6 +57,33 @@ class NapiScope {
   napi_env env_;
   napi_handle_scope napiHandleScope_;
   JSR* jsr_ = nullptr;
+};
+
+// Releases every level of the env lock this thread holds, so other threads
+// can enter JS while this one runs native code. Multithreaded mode only.
+class NapiUnlockScope {
+ public:
+  explicit NapiUnlockScope(napi_env env) : env_(env) {
+    if (!js_releases_lock_in_native_calls()) return;
+    jsr_ = JSR::env_to_jsr_cache.Get(env_);
+    if (jsr_ == nullptr) return;
+    depth_ = jsr_->js_mutex.heldDepth();
+    for (int i = 0; i < depth_; i++) jsr_->unlock();
+  }
+
+  ~NapiUnlockScope() {
+    if (depth_ == 0) return;
+    for (int i = 0; i < depth_; i++) jsr_->lock();
+    qjs_update_stack_top(env_);
+  }
+
+  NapiUnlockScope(const NapiUnlockScope&) = delete;
+  NapiUnlockScope& operator=(const NapiUnlockScope&) = delete;
+
+ private:
+  napi_env env_;
+  JSR* jsr_ = nullptr;
+  int depth_ = 0;
 };
 
 #define JSEnterScope

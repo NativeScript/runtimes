@@ -103,6 +103,37 @@ class NapiScope {
 #endif
 };
 
+// Releases every level of the runtime lock this thread holds, so other
+// threads can enter JS while this one runs native code. Multithreaded mode
+// only. JSI calls hold the Hermes runtime lock without a JSR lock level.
+class NapiUnlockScope {
+ public:
+  explicit NapiUnlockScope(napi_env env) {
+    if (!js_releases_lock_in_native_calls()) return;
+    jsr_ = JSR::ForEnv(env);
+    if (jsr_ == nullptr) return;
+    depth_ = jsr_->currentLockDepth();
+    for (int i = 0; i < depth_; i++) jsr_->unlock();
+    if (depth_ == 0 && jsr_->runtime != nullptr) {
+      jsr_->runtime->unlock();
+      unlockedRuntime_ = true;
+    }
+  }
+
+  ~NapiUnlockScope() {
+    if (unlockedRuntime_) jsr_->runtime->lock();
+    for (int i = 0; i < depth_; i++) jsr_->lock();
+  }
+
+  NapiUnlockScope(const NapiUnlockScope&) = delete;
+  NapiUnlockScope& operator=(const NapiUnlockScope&) = delete;
+
+ private:
+  JSR* jsr_ = nullptr;
+  int depth_ = 0;
+  bool unlockedRuntime_ = false;
+};
+
 #define JSEnterScope
 
 #endif  // TEST_APP_JSR_H

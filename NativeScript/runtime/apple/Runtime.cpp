@@ -60,51 +60,17 @@ Runtime* Runtime::GetRuntime(napi_env env) {
   return nullptr;
 }
 
-#ifdef TARGET_ENGINE_HERMES
-class HermesRuntimeUnlockScope final {
- public:
-  explicit HermesRuntimeUnlockScope(napi_env env) {
-    jsr_ = JSR::ForEnv(env);
-    if (jsr_ == nullptr) {
-      return;
-    }
-
-    unlockedDepth_ = js_current_env_lock_depth(env);
-    for (int i = 0; i < unlockedDepth_; i++) {
-      jsr_->unlock();
-    }
-    if (unlockedDepth_ == 0 && jsr_->runtime != nullptr) {
-      jsr_->runtime->unlock();
-      unlockedRuntime_ = true;
-    }
+template <typename Config>
+void configureMultithreadedCallbacks(Config& config, napi_env env) {
+  if (!js_is_multithreaded()) {
+    return;
   }
-
-  ~HermesRuntimeUnlockScope() {
-    if (unlockedRuntime_ && jsr_ != nullptr && jsr_->runtime != nullptr) {
-      jsr_->runtime->lock();
-    }
-    if (jsr_ != nullptr) {
-      for (int i = 0; i < unlockedDepth_; i++) {
-        jsr_->lock();
-      }
-    }
-  }
-
-  HermesRuntimeUnlockScope(const HermesRuntimeUnlockScope&) = delete;
-  HermesRuntimeUnlockScope& operator=(const HermesRuntimeUnlockScope&) = delete;
-
- private:
-  JSR* jsr_ = nullptr;
-  int unlockedDepth_ = 0;
-  bool unlockedRuntime_ = false;
-};
-
-void InvokeWithUnlockedHermesRuntime(napi_env env,
-                                     const std::function<void()>& task) {
-  HermesRuntimeUnlockScope scope(env);
-  task();
+  config.invokeCallbacksOnNativeCallerThread = true;
+  config.nativeInvocationInvoker = [env](std::function<void()> task) {
+    NapiUnlockScope unlock(env);
+    task();
+  };
 }
-#endif  // TARGET_ENGINE_HERMES
 
 Runtime::Runtime() {
   currentRuntime_ = this;
@@ -366,6 +332,7 @@ napi_value runtimeScheduleOnRunLoop(napi_env env, napi_callback_info cbinfo) {
 }
 
 void Runtime::Init(bool isWorker) {
+  js_mark_runtime_thread();
   js_set_runtime_flags("");
 
   auto now = std::chrono::steady_clock::now();
@@ -610,7 +577,6 @@ void Runtime::Init(bool isWorker) {
                          sizeof(runtimeProps) / sizeof(runtimeProps[0]),
                          runtimeProps);
 
-#if defined(TARGET_ENGINE_V8) || defined(TARGET_ENGINE_HERMES)
   const char* PromiseProxyScript = R"(
         // Ensure that Promise callbacks are executed on the
         // same thread on which they were created
@@ -731,11 +697,15 @@ void Runtime::Init(bool isWorker) {
         })();
     )";
 
-  napi_value promiseProxyScript;
-  napi_create_string_utf8(env_, PromiseProxyScript, NAPI_AUTO_LENGTH,
-                          &promiseProxyScript);
-  napi_run_script(env_, promiseProxyScript, &result);
+#if !defined(TARGET_ENGINE_V8) && !defined(TARGET_ENGINE_HERMES)
+  if (js_is_multithreaded())
 #endif
+  {
+    napi_value promiseProxyScript;
+    napi_create_string_utf8(env_, PromiseProxyScript, NAPI_AUTO_LENGTH,
+                            &promiseProxyScript);
+    napi_run_script(env_, promiseProxyScript, &result);
+  }
 
   if (isWorker) {
     napi_property_descriptor prop = napi_util::desc("self", global);
@@ -795,6 +765,7 @@ void Runtime::Init(bool isWorker) {
               },
               true);
         };
+    configureMultithreadedCallbacks(nativeApiV8Config, env_);
     InstallNativeApi(env_->isolate, env_->context(), nativeApiV8Config);
   }
 #endif  // NS_FFI_BACKEND_V8 && TARGET_ENGINE_V8
@@ -805,11 +776,7 @@ void Runtime::Init(bool isWorker) {
     nativeApiJsiConfig.metadataPath = metadata_path;
     nativeApiJsiConfig.metadataPtr = RuntimeConfig.MetadataPtr;
     nativeApiJsiConfig.installGlobalSymbols = true;
-    nativeApiJsiConfig.invokeCallbacksOnNativeCallerThread = true;
-    nativeApiJsiConfig.nativeInvocationInvoker =
-        [env = env_](std::function<void()> task) {
-          InvokeWithUnlockedHermesRuntime(env, task);
-        };
+    configureMultithreadedCallbacks(nativeApiJsiConfig, env_);
     nativeApiJsiConfig.jsThreadCallbackInvoker =
         [env = env_, runLoop = runtimeLoop_](std::function<void()> task) {
           ExecuteOnRunLoop(
@@ -865,6 +832,7 @@ void Runtime::Init(bool isWorker) {
               },
               true);
         };
+    configureMultithreadedCallbacks(nativeApiJSCConfig, env_);
     InstallNativeApi(env_->context, nativeApiJSCConfig);
   }
 #endif  // NS_FFI_BACKEND_JSC && TARGET_ENGINE_JSC
@@ -900,6 +868,7 @@ void Runtime::Init(bool isWorker) {
               },
               true);
         };
+    configureMultithreadedCallbacks(nativeApiQuickJSConfig, env_);
     InstallNativeApi(qjs_get_context(env_), nativeApiQuickJSConfig);
   }
 #endif  // NS_FFI_BACKEND_QUICKJS && TARGET_ENGINE_QUICKJS

@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <mutex>
+#include "CallbackThreading.h"
 #include "Closure.h"
 #include "Interop.h"
 #include "Metadata.h"
@@ -367,6 +368,10 @@ NSUInteger JS_SymbolIteratorCountByEnumerating(id self, SEL _cmd, NSFastEnumerat
     return 0;
   }
 
+#ifdef ENABLE_JS_RUNTIME
+  NativeCallbackScope scope(env);
+#endif
+
   ObjCBridgeState* bridgeState = ObjCBridgeState::InstanceData(env);
   if (bridgeState == nullptr) {
     return 0;
@@ -696,10 +701,12 @@ void ClassBuilder::addMethod(std::string& name, MethodDescriptor* desc, napi_val
     case kMethodDescEncoding: {
       const char* encoding = desc->encoding.c_str();
       auto closure = new Closure(env, encoding, false, true);
-      if (func != nullptr)
+      if (func != nullptr) {
         closure->func = make_ref(env, func);
-      else
+        applyClosureCallbackPolicy(env, closure, func);
+      } else {
         closure->propertyName = name;
+      }
       closure->selector = desc->selector;
       closure->thisConstructor = constructor;
       class_replaceMethod(nativeClass, desc->selector, (IMP)closure->fnptr, encoding);
@@ -710,10 +717,12 @@ void ClassBuilder::addMethod(std::string& name, MethodDescriptor* desc, napi_val
       std::string encoding;
       auto closure = new Closure(env, bridgeState->metadata, desc->signatureOffset, false,
                                  &encoding, true, desc->isProperty);
-      if (func != nullptr)
+      if (func != nullptr) {
         closure->func = make_ref(env, func);
-      else
+        applyClosureCallbackPolicy(env, closure, func);
+      } else {
         closure->propertyName = name;
+      }
       closure->selector = desc->selector;
       closure->thisConstructor = constructor;
       class_replaceMethod(nativeClass, desc->selector, (IMP)closure->fnptr, encoding.c_str());

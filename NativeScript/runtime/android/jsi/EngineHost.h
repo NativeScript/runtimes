@@ -13,8 +13,10 @@
 // recursive mutex the scope holds, cannot be freed while a scope is still
 // unwinding over them. See Runtime::DisposeRuntime.
 
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 
 #if defined(TARGET_ENGINE_V8)
@@ -54,6 +56,21 @@ public:
     // any runtime exists. The test app ships "--expose_gc" and mainpage.js does
     // `__collect = gc;` on its sixth line, so this is not optional on V8.
     static void SetFlags(const char *flags);
+
+    // android.enableMultithreadedJavascript: other threads enter JS directly, and
+    // JSUnlockScope releases the engine while a runtime thread runs Java code.
+    static void SetMultithreaded(bool enabled) { MultithreadedFlag().store(enabled); }
+
+    static bool IsMultithreaded() { return MultithreadedFlag().load(std::memory_order_relaxed); }
+
+    // Called on each runtime's own thread. Callbacks from other threads keep the
+    // engine until they return, so nested entries unwind before it resumes.
+    static void MarkRuntimeThread(EngineHost *host) { RuntimeThreadHost() = host; }
+
+    // The host whose engine this thread releases in Java calls, or null.
+    static EngineHost *ReleasingHost() {
+        return IsMultithreaded() ? RuntimeThreadHost() : nullptr;
+    }
 
 #if defined(NS_JSI_HOST_RUNTIME)
     // Adopts a runtime the embedder owns. The reference must outlive this host:
@@ -118,6 +135,16 @@ public:
 
 private:
     EngineHost() = default;
+
+    static std::atomic<bool> &MultithreadedFlag() {
+        static std::atomic<bool> flag{false};
+        return flag;
+    }
+
+    static EngineHost *&RuntimeThreadHost() {
+        static thread_local EngineHost *host = nullptr;
+        return host;
+    }
 
     std::unique_ptr<engine::Runtime> m_runtime;
     std::recursive_mutex m_mutex;
@@ -191,10 +218,11 @@ public:
 
     JSScope &operator=(const JSScope &) = delete;
 
-private:
     // Defined in EngineHost.cpp, which can include Runtime.h; the header cannot
     // (Runtime.h includes this one).
     static std::shared_ptr<EngineHost> HostFor(engine::Runtime &rt);
+
+private:
 
     // Declaration order is load-bearing: members are destroyed in reverse, which
     // is the order V8 requires -- the lock is taken before the isolate is
@@ -218,6 +246,43 @@ private:
     // Context() straight into Context::Scope would bind a temporary.
     v8::Local<v8::Context> m_context;
     v8::Context::Scope m_contextScope;
+#endif
+};
+
+// Releases every level of the engine the runtime thread holds while it runs
+// Java code, so other threads can enter JS meanwhile. Multithreaded mode only.
+class JSUnlockScope {
+public:
+    explicit JSUnlockScope(engine::Runtime &) {
+        m_host = EngineHost::ReleasingHost();
+        if (m_host == nullptr) return;
+        m_depth = m_host->LockDepth();
+#if defined(TARGET_ENGINE_V8)
+        // The isolate entries stay in place: a thread that enters meanwhile
+        // exits again before this one relocks.
+        new (m_unlocker) v8::Unlocker(m_host->Isolate());
+#endif
+        for (int i = 0; i < m_depth; i++) m_host->Unlock();
+    }
+
+    ~JSUnlockScope() {
+        if (m_host == nullptr) return;
+        for (int i = 0; i < m_depth; i++) m_host->Lock();
+#if defined(TARGET_ENGINE_V8)
+        reinterpret_cast<v8::Unlocker *>(m_unlocker)->~Unlocker();
+#endif
+    }
+
+    JSUnlockScope(const JSUnlockScope &) = delete;
+
+    JSUnlockScope &operator=(const JSUnlockScope &) = delete;
+
+private:
+    EngineHost *m_host = nullptr;
+    int m_depth = 0;
+#if defined(TARGET_ENGINE_V8)
+    // Built in place: std::optional<v8::Unlocker> costs ~40% more per call.
+    alignas(v8::Unlocker) unsigned char m_unlocker[sizeof(v8::Unlocker)];
 #endif
 };
 

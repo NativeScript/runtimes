@@ -42,6 +42,9 @@ enum class NativeApiCallbackThreadPolicy {
   Default,
   JS,
   Runtime,
+  // interop.nonBlocking: a void callback called off the JS thread is queued
+  // to the JS thread and its native caller returns without waiting.
+  NonBlocking,
 };
 
 // Per-method callback policy, attached to a JS function via
@@ -76,6 +79,9 @@ NativeApiCallbackThreadPolicy readEngineCallbackThreadPolicy(
     }
     if (policy == "runtime" || policy == "worklet") {
       return NativeApiCallbackThreadPolicy::Runtime;
+    }
+    if (policy == "nonBlocking") {
+      return NativeApiCallbackThreadPolicy::NonBlocking;
     }
   } catch (const std::exception&) {
   }
@@ -467,12 +473,82 @@ std::string objcMethodSignatureForEngineSignature(
                                userInfo:nil];
 }
 
+// Arguments of a queued interop.nonBlocking call, owned so the native caller
+// can return before JS runs: objects are retained, blocks copied and C strings
+// duplicated. Other values, raw pointers included, are copied as they are.
+class NativeApiQueuedCallArguments final {
+ public:
+  NativeApiQueuedCallArguments(const NativeApiSignature& signature,
+                               bool retainSelf, void* args[]) {
+    const ffi_cif& cif = signature.cif;
+    std::vector<size_t> offsets(cif.nargs);
+    size_t size = 0;
+    for (unsigned i = 0; i < cif.nargs; i++) {
+      size_t align = std::max<size_t>(cif.arg_types[i]->alignment, 1);
+      size = (size + align - 1) / align * align;
+      offsets[i] = size;
+      size += cif.arg_types[i]->size;
+    }
+    storage_.resize((size + sizeof(max_align_t) - 1) / sizeof(max_align_t));
+    auto* bytes = reinterpret_cast<uint8_t*>(storage_.data());
+    values_.resize(cif.nargs);
+    for (unsigned i = 0; i < cif.nargs; i++) {
+      values_[i] = bytes + offsets[i];
+      memcpy(values_[i], args[i], cif.arg_types[i]->size);
+    }
+
+    if (retainSelf && cif.nargs > 0) {
+      retainObject(values_[0]);
+    }
+    size_t implicit = signature.implicitArgumentCount;
+    for (size_t i = 0; i < signature.argumentTypes.size(); i++) {
+      void* slot = values_[i + implicit];
+      const NativeApiType& type = signature.argumentTypes[i];
+      if (isObjectiveCObjectType(type)) {
+        retainObject(slot);
+      } else if (type.kind == metagen::mdTypeBlock) {
+        if (id block = *static_cast<id*>(slot)) {
+          *static_cast<id*>(slot) = [block copy];
+          objects_.push_back(*static_cast<id*>(slot));
+        }
+      } else if (type.kind == metagen::mdTypeString) {
+        if (const char* string = *static_cast<const char**>(slot)) {
+          *static_cast<char**>(slot) = strdup(string);
+          strings_.push_back(*static_cast<char**>(slot));
+        }
+      }
+    }
+  }
+
+  ~NativeApiQueuedCallArguments() {
+    for (id object : objects_) [object release];
+    for (char* string : strings_) free(string);
+  }
+
+  NativeApiQueuedCallArguments(const NativeApiQueuedCallArguments&) = delete;
+  NativeApiQueuedCallArguments& operator=(const NativeApiQueuedCallArguments&) =
+      delete;
+
+  void** values() { return values_.data(); }
+
+ private:
+  void retainObject(void* slot) {
+    if (id object = *static_cast<id*>(slot)) {
+      objects_.push_back([object retain]);
+    }
+  }
+
+  std::vector<max_align_t> storage_;
+  std::vector<void*> values_;
+  std::vector<id> objects_;
+  std::vector<char*> strings_;
+};
+
 class NativeApiCallback;
 
 void nativeApiEngineCallbackTrampoline(ffi_cif* cif, void* ret, void* args[],
                                     void* data);
 
-std::atomic<int> gActiveNativeThreadEngineCallbacks{0};
 
 // A callback can outlive the scope in which its function argument was created
 // (e.g. a block invoked asynchronously). Round-trip the function through the
@@ -515,6 +591,15 @@ class NativeApiCallback final
         signature_ == nullptr || !signature_->prepared) {
       throw JSError(runtime,
                                    "Unable to allocate native callback.");
+    }
+    if (threadPolicy_ == NativeApiCallbackThreadPolicy::NonBlocking &&
+        signature_->returnType.kind != metagen::mdTypeVoid) {
+      ffi_closure_free(closure_);
+      closure_ = nullptr;
+      executable_ = nullptr;
+      throw JSError(runtime,
+                    "interop.nonBlocking can only wrap callbacks that return "
+                    "void.");
     }
 
     ffi_status status = ffi_prep_closure_loc(
@@ -734,16 +819,24 @@ class NativeApiCallback final
         std::this_thread::get_id() == bridge_->jsThreadId();
 
     auto callOnNativeCallerThread = [&]() {
-      ScopedNativeCallerThreadEngineCallback callbackScope;
       if (nativeCallbackInvoker) {
         nativeCallbackInvoker(call);
       } else {
         call();
       }
     };
+    // The JS thread releases the env lock in native calls when callbacks may
+    // run on other threads, so it has to retake it before running JS.
+    auto callOnCurrentThread = [&]() {
+      if (bridge_->invokeCallbacksOnNativeCallerThread()) {
+        callOnNativeCallerThread();
+      } else {
+        call();
+      }
+    };
     auto callOnJSThread = [&]() {
       if (currentThreadIsJs) {
-        call();
+        callOnCurrentThread();
         return;
       }
       if (jsThreadCallbackInvoker) {
@@ -763,7 +856,7 @@ class NativeApiCallback final
     };
     auto callOnRuntimeThread = [&]() {
       if (currentThreadIsJs) {
-        call();
+        callOnCurrentThread();
         return;
       }
       if (runtimeCallbackInvoker) {
@@ -792,83 +885,17 @@ class NativeApiCallback final
       return;
     }
 
-    bool returnsVoid = signature_->returnType.kind == metagen::mdTypeVoid;
-    bool nativeCallerThreadCallbacks =
-        bridge_->invokeCallbacksOnNativeCallerThread();
-    bool direct = currentThreadIsJs ||
-                  gSynchronousNativeInvocationDepth > 0;
-    bool waitForNativeThreadCallback =
-        currentThreadIsJs && nativeCallbackInvoker &&
-        gActiveNativeThreadEngineCallbacks.load(std::memory_order_acquire) > 0;
-    auto dispatchZeroArgVoidBlockAsync = [&]() -> bool {
-      if (currentThreadIsJs || !returnsVoid || !block_ ||
-          !signature_->argumentTypes.empty()) {
-        return false;
-      }
-
-      std::shared_ptr<NativeApiCallback> keepAlive;
-      try {
-        keepAlive = shared_from_this();
-      } catch (const std::bad_weak_ptr&) {
-        return false;
-      }
-
-      auto asyncCall = [keepAlive = std::move(keepAlive)]() mutable {
-        std::string asyncError;
-        keepAlive->invokeOnCurrentThread(nullptr, nullptr, &asyncError);
-        if (!asyncError.empty()) {
-          recordNativeCallbackException(asyncError);
-        }
-      };
-
-      const auto& asyncInvoker = bridge_->jsThreadAsyncCallbackInvoker();
-      if (asyncInvoker) {
-        asyncInvoker(std::move(asyncCall));
-        return true;
-      }
-      if (auto scheduler = bridge_->scheduler()) {
-        scheduler->invokeOnJS(std::move(asyncCall));
-        return true;
-      }
-      return false;
-    };
-
-    if (nativeCallerThreadCallbacks && !currentThreadIsJs) {
-      callOnNativeCallerThread();
-    } else if (dispatchZeroArgVoidBlockAsync()) {
+    if (threadPolicy_ == NativeApiCallbackThreadPolicy::NonBlocking &&
+        !currentThreadIsJs && queueOnJSThread(args)) {
       return;
-    } else if (direct && !waitForNativeThreadCallback) {
+    }
+
+    if (bridge_->invokeCallbacksOnNativeCallerThread()) {
+      callOnNativeCallerThread();
+    } else if (currentThreadIsJs || gSynchronousNativeInvocationDepth > 0) {
       call();
-    } else if (!currentThreadIsJs) {
-      callOnJSThread();
-    } else if (nativeCallbackInvoker) {
-      bool nativeThreadCallback = !currentThreadIsJs;
-      if (nativeThreadCallback) {
-        gActiveNativeThreadEngineCallbacks.fetch_add(1,
-                                                  std::memory_order_acq_rel);
-      }
-      try {
-        nativeCallbackInvoker(call);
-      } catch (...) {
-        if (nativeThreadCallback) {
-          gActiveNativeThreadEngineCallbacks.fetch_sub(
-              1, std::memory_order_acq_rel);
-        }
-        throw;
-      }
-      if (nativeThreadCallback) {
-        gActiveNativeThreadEngineCallbacks.fetch_sub(1,
-                                                  std::memory_order_acq_rel);
-      }
-    } else if (auto scheduler = bridge_->scheduler()) {
-      dispatch_semaphore_t done = dispatch_semaphore_create(0);
-      scheduler->invokeOnJS([call, done]() mutable {
-        call();
-        dispatch_semaphore_signal(done);
-      });
-      dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     } else {
-      error = "Native callback was invoked off the JS thread without a JS scheduler.";
+      callOnJSThread();
     }
 
     if (!error.empty()) {
@@ -1046,6 +1073,38 @@ class NativeApiCallback final
                FFI_FN(objc_msgSendSuper), returnTarget, values.data());
 #endif
     });
+  }
+
+  // Returns false when no JS-thread scheduler exists; the caller then falls
+  // back to a waiting call.
+  bool queueOnJSThread(void* args[]) {
+    std::shared_ptr<NativeApiCallback> keepAlive;
+    try {
+      keepAlive = shared_from_this();
+    } catch (const std::bad_weak_ptr&) {
+      return false;
+    }
+    auto arguments = std::make_shared<NativeApiQueuedCallArguments>(
+        *signature_, bindThis_, args);
+    auto queuedCall = [keepAlive = std::move(keepAlive),
+                       arguments = std::move(arguments)]() mutable {
+      std::string error;
+      keepAlive->invokeOnCurrentThread(nullptr, arguments->values(), &error);
+      arguments.reset();
+      if (!error.empty() && !recordNativeCallbackException(error)) {
+        throwNativeApiCallbackException(error);
+      }
+    };
+
+    if (const auto& asyncInvoker = bridge_->jsThreadAsyncCallbackInvoker()) {
+      asyncInvoker(std::move(queuedCall));
+      return true;
+    }
+    if (auto scheduler = bridge_->scheduler()) {
+      scheduler->invokeOnJS(std::move(queuedCall));
+      return true;
+    }
+    return false;
   }
 
   void invokeOnCurrentThread(void* ret, void* args[], std::string* error) {
@@ -2529,6 +2588,9 @@ std::shared_ptr<NativeApiCallback> createEngineCallback(
       std::make_shared<NativeApiSignature>(std::move(*parsed));
   uintptr_t roundTripValidationKey =
       NativeApiBridge::callbackRoundTripValidationKey(type);
+  if (threadPolicy == NativeApiCallbackThreadPolicy::Default) {
+    threadPolicy = readEngineCallbackThreadPolicy(runtime, function);
+  }
   auto callback = std::make_shared<NativeApiCallback>(
       runtime, bridge, std::move(signature), std::move(function), block,
       threadPolicy, false, roundTripValidationKey);
@@ -2561,6 +2623,9 @@ std::shared_ptr<NativeApiCallback> createEngineCallback(
 
   auto signature =
       std::make_shared<NativeApiSignature>(std::move(*parsed));
+  if (threadPolicy == NativeApiCallbackThreadPolicy::Default) {
+    threadPolicy = readEngineCallbackThreadPolicy(runtime, function);
+  }
   auto callback = std::make_shared<NativeApiCallback>(
       runtime, bridge, std::move(signature), std::move(function), block,
       threadPolicy, false, roundTripValidationKey);
