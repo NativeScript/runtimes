@@ -9,6 +9,22 @@ describe(module.id, function () {
         expect(function () { object.structMethodWithoutImplementation({ location: 0, length: 1 }); }).toThrow();
     });
 
+    it('converts returns of methods named like a method family by their declared type', function () {
+        expect(TNSMethodFamilyNames.allocCount()).toBe(3);
+
+        var object = TNSMethodFamilyNames.alloc().init();
+        expect(object.initCount()).toBe(5);
+        expect(String(object.initialValue())).toBe('none');
+        object.initializeValue();
+        expect(String(object.initialValue())).toBe('initialized');
+        expect(object.respondsToSelector('initCount')).toBe(true);
+    });
+
+    it('does not release the result of a method that only looks like copy', function () {
+        var retainCount = CFGetRetainCount(TNSMethodFamilyNames.alloc().init().holder());
+        expect(CFGetRetainCount(TNSMethodFamilyNames.alloc().init().copyrightHolder())).toBe(retainCount);
+    });
+
     it('Base_StaticBaseProtocolMethod1', function () {
         TNSBaseInterface.baseProtocolMethod1();
 

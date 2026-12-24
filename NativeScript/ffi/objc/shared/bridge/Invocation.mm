@@ -1044,7 +1044,7 @@ Value callFastEngineObjCWithReturn(
         isObjectiveCObjectType(effectiveReturnType)) {
       effectiveReturnType.kind = metagen::mdTypeAnyObject;
     }
-    if (startsWith(selectorName, "init") &&
+    if (isInitFamilySelector(selectorName) &&
         isObjectiveCObjectType(effectiveReturnType)) {
       effectiveReturnType.kind = metagen::mdTypeInstanceObject;
     }
@@ -1485,7 +1485,8 @@ prepareNativeApiObjCInvocation(
   }
   prepared->isNSErrorOutMethod =
       isNSErrorOutEngineMethodSignature(prepared->signature);
-  prepared->isInitMethod = prepared->selectorName.rfind("init", 0) == 0;
+  prepared->isInitMethod = isInitFamilySelector(prepared->selectorName) &&
+                           isObjectiveCObjectType(prepared->signature.returnType);
   prepared->isStaticAppearanceSelector =
       prepared->receiverClass != Nil &&
       prepared->selectorName.rfind("appearance", 0) == 0;
@@ -1738,7 +1739,8 @@ Value callObjCSelector(Runtime& runtime,
   }
   engineInvocation.isNSErrorOutMethod =
       isNSErrorOutEngineMethodSignature(*signature);
-  engineInvocation.isInitMethod = selectorName.rfind("init", 0) == 0;
+  engineInvocation.isInitMethod = isInitFamilySelector(selectorName) &&
+                                  isObjectiveCObjectType(signature->returnType);
   configureGeneratedEngineObjCInvocation(engineInvocation);
   configureFastEngineObjCInvocation(engineInvocation);
   Value fastResult;

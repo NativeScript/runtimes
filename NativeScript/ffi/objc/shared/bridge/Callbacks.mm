@@ -990,7 +990,7 @@ class NativeApiCallback final
   // non-init methods re-entered by a partially-constructed self.
   bool shouldSkipConstructingMethodCallback(void* args[], void* ret) {
     if (!bindThis_ || args == nullptr || signature_ == nullptr ||
-        signature_->selectorName.rfind("init", 0) == 0) {
+        isInitFamilySelector(signature_->selectorName)) {
       return false;
     }
 

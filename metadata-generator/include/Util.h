@@ -404,10 +404,21 @@ inline bool isAvailable(CXCursor cursor) {
   return isCursorAvailableForTarget;
 }
 
+// Method families as ARC defines them: the family name must not be followed by a
+// lowercase letter, so initialValue isn't in init nor copyrightHolder in copy.
+inline bool isInMethodFamily(const std::string& selectorName,
+                             const std::string& family) {
+  return selectorName.compare(0, family.size(), family) == 0 &&
+         (selectorName.size() == family.size() ||
+          !std::islower(
+              static_cast<unsigned char>(selectorName[family.size()])));
+}
+
 inline bool isSelectorOwned(const std::string& selectorName) {
-  return selectorName.find("copy") == 0 ||
-         selectorName.find("mutableCopy") == 0 ||
-         selectorName.find("new") == 0 || selectorName.find("alloc") == 0;
+  return isInMethodFamily(selectorName, "copy") ||
+         isInMethodFamily(selectorName, "mutableCopy") ||
+         isInMethodFamily(selectorName, "new") ||
+         isInMethodFamily(selectorName, "alloc");
 }
 
 inline bool cursorPrettyTextContains(CXCursor cursor, const char* needle) {

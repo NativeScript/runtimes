@@ -467,3 +467,41 @@
 @implementation TNSUnimplementedMembers
 @end
 #pragma clang diagnostic pop
+
+@implementation TNSMethodFamilyNames {
+  NSString* _value;
+  NSObject* _holder;
+}
+
++ (NSInteger)allocCount {
+  return 3;
+}
+
+- (NSInteger)initCount {
+  return 5;
+}
+
+- (NSString*)initialValue {
+  return _value ?: @"none";
+}
+
+- (void)initializeValue {
+  _value = @"initialized";
+}
+
+- (instancetype)init {
+  if (self = [super init]) {
+    _holder = [[NSObject alloc] init];
+  }
+  return self;
+}
+
+- (NSObject*)holder {
+  return _holder;
+}
+
+- (NSObject*)copyrightHolder {
+  return _holder;
+}
+
+@end

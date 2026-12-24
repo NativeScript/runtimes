@@ -690,8 +690,18 @@ class NativeApiObjectHostObject final
     }
   }
 
-  static bool isInitializerSelector(const std::string& selectorName) {
-    return selectorName.rfind("init", 0) == 0;
+  static bool isInitializerSelector(id receiver,
+                                    const std::string& selectorName) {
+    if (!isInitFamilySelector(selectorName)) {
+      return false;
+    }
+    Method method = class_getInstanceMethod(
+        object_getClass(receiver), sel_registerName(selectorName.c_str()));
+    char returnType[2] = {};
+    if (method != nullptr) {
+      method_getReturnType(method, returnType, sizeof(returnType));
+    }
+    return method == nullptr || returnType[0] == '@';
   }
 
   static id nativeObjectFromValue(Runtime& runtime, const Value& value) {
@@ -776,7 +786,7 @@ class NativeApiObjectHostObject final
                                    "Cannot send Objective-C selector to nil.");
     }
 
-    const bool initializer = isInitializerSelector(selectorName);
+    const bool initializer = isInitializerSelector(receiver, selectorName);
     std::optional<Object> classWrapper;
     if (initializer) {
       Value classWrapperValue = bridge_->findObjectExpando(

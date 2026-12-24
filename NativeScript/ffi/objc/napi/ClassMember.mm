@@ -814,7 +814,7 @@ ObjCClassMember* findInitializerForArgs(napi_env env, ObjCClassMemberMap* initia
       continue;
     }
     const std::string& memberName = pair.first.name;
-    if (memberName.rfind("init", 0) != 0) {
+    if (memberName.rfind("init", 0) != 0 || (memberName.size() > 4 && islower(memberName[4]))) {
       continue;
     }
 

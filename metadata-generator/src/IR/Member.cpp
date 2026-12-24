@@ -52,19 +52,21 @@ MemberDecl::MemberDecl(CXCursor cursor,
 
       isVariadic = clang_Cursor_isVariadic(cursor);
 
-      if (isStatic && (name.find("alloc") == 0 || name == "new")) {
-        returnType.kind = kTypeInstanceObject;
-        return;
-      }
-
-      if (!isStatic && name.find("init") == 0) {
-        isInit = true;
-        returnType.kind = kTypeInstanceObject;
-        return;
-      }
-
       returnType =
           TypeSpec(clang_getCursorResultType(cursor), classTypeParameters);
+
+      const bool returnsObject = returnType.kind == kTypeObject ||
+                                 returnType.kind == kTypeInstanceObject ||
+                                 returnType.kind == kTypeAnyObject;
+      isInit = returnsObject && !isStatic &&
+               isInMethodFamily(methodSelector, "init");
+      if (isInit ||
+          (returnsObject && isStatic &&
+           (isInMethodFamily(methodSelector, "alloc") || name == "new"))) {
+        returnType = TypeSpec();
+        returnType.kind = kTypeInstanceObject;
+        return;
+      }
 
       auto cxTypeString = clang_getCursorPrettyPrinted(cursor, 0);
       std::string typeString = clang_getCString(cxTypeString);
