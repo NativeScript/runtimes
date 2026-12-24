@@ -242,7 +242,13 @@ void convertMethodToPropertyIfNeeded(MemberDecl& member,
       }
     }
 
-    if (member.kind == kMemberProperty) return;
+    if (member.kind == kMemberProperty) {
+      // TypeScript rejects a property overriding a method.
+      if (memberInSuperclass->kind == kMemberMethod && isSuperclass) {
+        member.tsIgnore = true;
+      }
+      return;
+    }
 
     if (memberInSuperclass->kind == kMemberProperty) {
       // If the superclass has a property with the same name, we need to
@@ -262,15 +268,6 @@ void convertMethodToPropertyIfNeeded(MemberDecl& member,
   }
 }
 
-void processDerivedClassRefs(MemberDecl& member,
-                             std::vector<ClassDecl*>& derived) {
-  for (ClassDecl* cls : derived) {
-    convertMethodToPropertyIfNeeded(member, cls->getMemberNamed(member.name),
-                                    false);
-    processDerivedClassRefs(member, cls->derivedClassRefs);
-  }
-}
-
 void ClassDecl::postProcessMembers() {
   for (MemberDecl& member : members) {
     ClassDecl* currentSuperClass = superClassRef;
@@ -280,8 +277,6 @@ void ClassDecl::postProcessMembers() {
           member, currentSuperClass->getMemberNamed(member.name), true);
       currentSuperClass = currentSuperClass->superClassRef;
     }
-
-    processDerivedClassRefs(member, derivedClassRefs);
 
     for (ProtocolDecl* protocol : protocolRefs) {
       convertMethodToPropertyIfNeeded(
