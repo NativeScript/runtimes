@@ -1254,4 +1254,23 @@ describe(module.id, function () {
         expect(typeof task.sendMessageCompletionHandler).toBe("function");
         task.cancel();
     });
+
+    it("registers a class declared with class syntax", function () {
+        class TNSClassSyntaxObject extends NSObject {
+            classSyntaxMethod() {}
+            static ObjCExposedMethods = { classSyntaxMethod: { returns: interop.types.void } };
+        }
+        NativeClass(TNSClassSyntaxObject);
+        expect(TNSClassSyntaxObject.new().respondsToSelector("classSyntaxMethod")).toBe(true);
+        // JSC's C API doesn't pass new.target to a native constructor.
+        var isJscNodeApi = !global.__nativeScriptNativeApi &&
+            global.process && global.process.versions && global.process.versions.engine === "jsc";
+        if (!isJscNodeApi) {
+            expect(new TNSClassSyntaxObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+        }
+
+        var controller = NSObjectController.new();
+        controller.objectClass = TNSClassSyntaxObject;
+        expect(controller.newObject().respondsToSelector("classSyntaxMethod")).toBe(true);
+    });
 });

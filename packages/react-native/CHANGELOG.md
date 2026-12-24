@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
 - Blocks that native code passes to JavaScript, such as completion and decision handlers, are now copied, so they can be called after the method returns.
 - **Breaking:** block parameters typed with CoreFoundation typedefs (`CMSampleBufferRef`, `CGImageRef`, `CFErrorRef`, …) arrive as bridged objects instead of pointers once metadata is regenerated. Pass them straight to native APIs, and remove pointer handling and manual `CFRetain`/`CFRelease`. Generic collection blocks are now typed with the class's type parameter.
 - Native objects no longer cross runtimes: using one from another runtime throws and points at `interop.handleof` / `interop.object`, and `NativeScript.runOnUI` hands `NSObject` results back as objects of the caller's runtime.

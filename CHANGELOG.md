@@ -23,6 +23,7 @@
 
 ### Apple
 
+- A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
 - Node-API: class-cluster return values such as `NSURLSessionWebSocketTask` keep the declared class's members.
 - Node-API: spread, `Object.assign` and `Object.keys` now copy a struct's fields.
 - Node-API: collecting a pointer during another pointer operation no longer corrupts the pointer cache (JSC and Hermes).
