@@ -293,7 +293,6 @@ void MetadataFactory::postProcess() {
         ClassDecl& ref = superIt->second;
         cls.superClassRef = &ref;
         cls.superClassName = resolvedSuperClassName;
-        ref.derivedClassRefs.emplace_back(&cls);
         break;
       }
 

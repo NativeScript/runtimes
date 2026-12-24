@@ -1233,6 +1233,28 @@ describe(module.id, function () {
 //         });
 //     }
 
+    it("does not give a class the accessors of a subclass property", function () {
+        if (typeof NSView === "undefined") {
+            return;
+        }
+        expect(typeof NSView.alloc().init().autoscroll).toBe("function");
+    });
+
+    it("keeps a block passed in by native code callable after the call", function () {
+        var saved = [];
+        var keep = function (block) { saved.push(block); };
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(42, keep);
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(43, keep);
+        expect(saved[0]()).toBe(42);
+        expect(saved[1]()).toBe(43);
+    });
+
+    it("keeps the declared class of a private class-cluster return value", function () {
+        var task = NSURLSession.sharedSession.webSocketTaskWithURL(NSURL.URLWithString("ws://localhost:1"));
+        expect(typeof task.sendMessageCompletionHandler).toBe("function");
+        task.cancel();
+    });
+
     it("registers a class declared with class syntax", function () {
         class TNSClassSyntaxObject extends NSObject {
             classSyntaxMethod() {}
