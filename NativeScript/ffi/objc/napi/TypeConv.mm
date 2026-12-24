@@ -2035,6 +2035,21 @@ class FunctionPointerTypeConv : public TypeConv {
   void encode(std::string* encoding) override { *encoding += "^v"; }
 };
 
+Closure* createDetachedFunctionPointer(napi_env env, TypeConv* type, napi_value value) {
+  napi_valuetype valueType = napi_undefined;
+  void* wrapped = nullptr;
+  if (type->kind != mdTypeFunctionPointer || napi_typeof(env, value, &valueType) != napi_ok ||
+      valueType != napi_function || FunctionReference::isInstance(env, value) ||
+      napi_unwrap(env, value, &wrapped) == napi_ok) {
+    return nullptr;
+  }
+
+  auto closure = new Closure(env, ObjCBridgeState::InstanceData(env)->metadata,
+                             static_cast<FunctionPointerTypeConv*>(type)->signatureOffset, false);
+  closure->func = make_ref(env, value);
+  return closure;
+}
+
 class StringTypeConv : public TypeConv {
  public:
   StringTypeConv() {

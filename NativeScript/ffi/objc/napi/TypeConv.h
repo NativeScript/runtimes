@@ -22,6 +22,8 @@ typedef enum ConvertToJSFlags : uint32_t {
   kCFunctionObjectReturn = 1 << 4,
 } ConvertToJSFlags;
 
+class Closure;
+
 class TypeConv {
  public:
   static std::shared_ptr<TypeConv> Make(napi_env env, const char** encoding);
@@ -63,6 +65,10 @@ bool ConsumeNapiArgumentConversionFailure(napi_env env);
 // strings.
 bool TryFastConvertNapiUInt16Argument(napi_env env, napi_value value,
                                       uint16_t* result);
+
+// Creates a closure for a plain JS function argument without tying it to the
+// function, so the caller owns it. Returns null for any other argument.
+Closure* createDetachedFunctionPointer(napi_env env, TypeConv* type, napi_value value);
 
 // Cleanup function to clear thread-local struct type caches
 void clearStructTypeCaches(napi_env env);

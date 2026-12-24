@@ -114,6 +114,10 @@ inline void deleteReferenceOnOwningThread(napi_env env, ObjCBridgeState* bridgeS
   CFRetain(runLoop);
   CFRunLoopPerformBlock(runLoop, kCFRunLoopCommonModes, ^{
     if (IsBridgeStateLive(bridgeState, bridgeStateToken)) {
+#ifdef ENABLE_JS_RUNTIME
+      // A callback on another thread can be running JS.
+      NapiScope scope(env);
+#endif
       deleteReferenceNow(env, ref, unrefFirst);
     }
     CFRelease(runLoop);

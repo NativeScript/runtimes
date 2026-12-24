@@ -969,11 +969,20 @@ void convertEngineArgument(Runtime& runtime, const std::shared_ptr<NativeApiBrid
           auto callback =
               callbackEncoding.empty()
                   ? createEngineCallback(runtime, bridge, type, object.asFunction(runtime),
-                                         type.kind == metagen::mdTypeBlock, threadPolicy)
+                                         type.kind == metagen::mdTypeBlock, threadPolicy,
+                                         frame.functionPointerUse)
                   : createEngineCallback(
                         runtime, bridge, callbackEncoding, object.asFunction(runtime),
                         type.kind == metagen::mdTypeBlock, threadPolicy, roundTripValidationKey);
           void* pointer = callback->functionPointer();
+          if (type.kind == metagen::mdTypeFunctionPointer && callbackEncoding.empty() &&
+              frame.functionPointerUse != FunctionPointerUse::Unknown) {
+            if (frame.functionPointerUse == FunctionPointerUse::DuringCall) {
+              frame.addLifetime(callback);
+            }
+            *static_cast<void**>(target) = pointer;
+            break;
+          }
           if (type.kind == metagen::mdTypeBlock) {
             frame.addObject(static_cast<id>(pointer));
             frame.addLifetime(callback);

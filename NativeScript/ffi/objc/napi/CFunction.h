@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "Cif.h"
+#include "ffi/objc/shared/FunctionPointerUse.h"
 
 namespace nativescript {
 
@@ -23,6 +24,7 @@ class CFunction {
   ObjCBridgeState* bridgeState = nullptr;
   Cif* cif = nullptr;
   uint8_t dispatchFlags = 0;
+  FunctionPointerUse functionPointerUse = FunctionPointerUse::Unknown;
   bool dispatchLookupCached = false;
   uint64_t dispatchLookupSignatureHash = 0;
   uint64_t dispatchId = 0;

@@ -240,6 +240,8 @@ class NativeApiArgumentFrame {
     return heapValues_[index];
   }
 
+  FunctionPointerUse functionPointerUse = FunctionPointerUse::Unknown;
+
   void addCString(char* value) { ownedCStrings_.push_back(value); }
   void* addBuffer(size_t size) {
     void* buffer = calloc(1, std::max<size_t>(size, 1));
@@ -584,6 +586,12 @@ class NativeApiCallback final
     }
   }
 
+  // Keeps a function pointer alive until it has been called once.
+  void retainUntilCalled(std::shared_ptr<NativeApiCallback> lifetime) {
+    singleCall_ = true;
+    singleCallLifetime_ = std::move(lifetime);
+  }
+
   void retainBlockCopy(const void* blockPointer) {
     if (!block_) {
       return;
@@ -707,6 +715,8 @@ class NativeApiCallback final
       zeroReturnValue(ret);
       return;
     }
+
+    auto singleCallLifetime = std::move(singleCallLifetime_);
 
     if (methodPolicy_.callSuperBeforeCallback) {
       invokeMethodSuper(ret, args);
@@ -1044,6 +1054,16 @@ class NativeApiCallback final
     }
     try {
       NativeApiRuntimeScope runtimeScope(*runtime_);
+      // The last reference can go away on a native thread, so drop the engine
+      // function here, while the runtime is entered.
+      struct SingleCallGuard {
+        NativeApiCallback* callback;
+        ~SingleCallGuard() {
+          if (callback->singleCall_) {
+            callback->function_.reset();
+          }
+        }
+      } singleCallGuard{this};
       size_t nativeArgOffset = signature_->implicitArgumentCount;
       std::vector<Value> jsArgs;
       jsArgs.reserve(signature_->argumentTypes.size());
@@ -1208,6 +1228,8 @@ class NativeApiCallback final
   std::unique_ptr<NativeApiBlockDescriptor> descriptor_;
   NativeApiBlockLiteral* blockLiteral_ = nullptr;
   std::shared_ptr<NativeApiCallback> initialBlockLifetime_;
+  bool singleCall_ = false;
+  std::shared_ptr<NativeApiCallback> singleCallLifetime_;
   struct RetainedBlockCopy {
     const void* blockPointer = nullptr;
     std::shared_ptr<NativeApiCallback> lifetime;
@@ -2488,7 +2510,8 @@ std::shared_ptr<NativeApiCallback> createEngineCallback(
     Runtime& runtime, const std::shared_ptr<NativeApiBridge>& bridge,
     const NativeApiType& type, Function function, bool block,
     NativeApiCallbackThreadPolicy threadPolicy =
-        NativeApiCallbackThreadPolicy::Default) {
+        NativeApiCallbackThreadPolicy::Default,
+    FunctionPointerUse use = FunctionPointerUse::Unknown) {
   if (bridge == nullptr || bridge->metadata() == nullptr ||
       type.signatureOffset == MD_SECTION_OFFSET_NULL) {
     throw JSError(
@@ -2511,7 +2534,9 @@ std::shared_ptr<NativeApiCallback> createEngineCallback(
       threadPolicy, false, roundTripValidationKey);
   if (block) {
     callback->retainInitialBlockLifetime(callback);
-  } else {
+  } else if (use == FunctionPointerUse::Once) {
+    callback->retainUntilCalled(callback);
+  } else if (use == FunctionPointerUse::Unknown) {
     bridge->retainEngineLifetime(callback);
   }
   return callback;
