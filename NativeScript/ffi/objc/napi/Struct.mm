@@ -15,6 +15,39 @@
 namespace nativescript {
 
 namespace {
+// Gives each instance own properties, so that spread and Object.keys copy the
+// fields. The accessors are shared with the prototype.
+void defineOwnFields(napi_env env, StructInfo* info, napi_value instance) {
+  if (info->defineFields == nullptr) {
+    static const char* source =
+        "(function (prototype) {"
+        "  var fields = {};"
+        "  Object.keys(prototype).forEach(function (name) {"
+        "    var field = Object.getOwnPropertyDescriptor(prototype, name);"
+        "    if (field.get) {"
+        "      fields[name] = { get: field.get, set: field.set, enumerable: true, configurable: true };"
+        "    }"
+        "  });"
+        "  return function (instance) { Object.defineProperties(instance, fields); };"
+        "})";
+    napi_value script, factory, constructor, prototype, define, global;
+    napi_create_string_utf8(env, source, NAPI_AUTO_LENGTH, &script);
+    napi_run_script(env, script, &factory);
+    napi_get_named_property(env, instance, "constructor", &constructor);
+    napi_get_named_property(env, constructor, "prototype", &prototype);
+    napi_get_global(env, &global);
+    napi_call_function(env, global, factory, 1, &prototype, &define);
+    napi_create_reference(env, define, 1, &info->defineFields);
+  }
+
+  napi_value define, global;
+  napi_get_reference_value(env, info->defineFields, &define);
+  napi_get_global(env, &global);
+  napi_call_function(env, global, define, 1, &instance, nullptr);
+}
+}  // namespace
+
+namespace {
 std::string buildStructTypeEncoding(StructInfo* info) {
   if (info == nullptr || info->name == nullptr) {
     return "";
@@ -343,6 +376,8 @@ NAPI_FUNCTION(StructConstructor) {
     return nullptr;
   }
 
+  defineOwnFields(env, info, jsThis);
+
   return jsThis;
 }
 
@@ -361,13 +396,16 @@ NAPI_FUNCTION(StructPropertyGetter) {
   }
   auto value = object->get(env, info);
 
-  if (StructObject::isInstance(env, value)) {
-    napi_set_named_property(env, value, "__ns_parent_struct", jsThis);
-  } else {
-    bool isArray = false;
-    if (napi_is_array(env, value, &isArray) == napi_ok && isArray) {
-      napi_set_named_property(env, value, "__ns_parent_struct", jsThis);
-    }
+  bool isArray = false;
+  if (StructObject::isInstance(env, value) ||
+      (napi_is_array(env, value, &isArray) == napi_ok && isArray)) {
+    // Keeps the parent's memory alive without showing up as a field.
+    napi_property_descriptor parent = {
+        .utf8name = "__ns_parent_struct",
+        .value = jsThis,
+        .attributes = (napi_property_attributes)(napi_writable | napi_configurable),
+    };
+    napi_define_properties(env, value, 1, &parent);
   }
 
   return value;
