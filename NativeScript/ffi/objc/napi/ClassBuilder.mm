@@ -72,8 +72,9 @@ void buildPendingClass(napi_env env, Class cls) {
 
   Method method = class_getClassMethod(cls, @selector(allocWithZone:));
   if (method_getImplementation(method) == (IMP)allocBuildingClass) {
-    method_setImplementation(method, class_getMethodImplementation(object_getClass([NSObject class]),
-                                                                   @selector(allocWithZone:)));
+    method_setImplementation(
+        method, class_getMethodImplementation(object_getClass(class_getSuperclass(cls)),
+                                              @selector(allocWithZone:)));
   }
 }
 
