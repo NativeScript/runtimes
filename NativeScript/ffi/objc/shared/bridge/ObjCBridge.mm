@@ -483,6 +483,12 @@ struct NativeApiPreparedObjCInvocation;
 bool preparedObjCInvocationIsInit(
     const NativeApiPreparedObjCInvocation& prepared);
 
+// Whether the selector is in the init method family, which initialValue isn't.
+inline bool isInitFamilySelector(const std::string& selectorName) {
+  return selectorName.rfind("init", 0) == 0 &&
+         (selectorName.size() == 4 || !islower(selectorName[4]));
+}
+
 inline uintptr_t normalizeRuntimePointer(uintptr_t pointer) {
 #if INTPTR_MAX == INT64_MAX
   return pointer & 0x0000FFFFFFFFFFFFULL;

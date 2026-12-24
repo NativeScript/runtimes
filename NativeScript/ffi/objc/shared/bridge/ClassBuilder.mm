@@ -131,7 +131,7 @@ Value callNativeApiBaseObjectSelector(
   Value result = receiverHostObject->callObjectSelector(
       runtime, selectorName, member, args, count, dispatchClass);
 
-  if (selectorName.rfind("init", 0) != 0) {
+  if (!isInitFamilySelector(selectorName)) {
     return result;
   }
 

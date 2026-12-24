@@ -574,7 +574,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
   }
 
   function selectorScoreForArguments(selectorName, args) {
-    if (!selectorName || selectorName.indexOf('init') !== 0) {
+    if (!selectorName || !/^init(?![a-z])/.test(selectorName)) {
       return -1;
     }
     if (selectorName === 'init') {
@@ -652,7 +652,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
       if (!member || member.property || !member.selectorName) {
         continue;
       }
-      if (member.selectorName.indexOf('init') !== 0) {
+      if (!/^init(?![a-z])/.test(member.selectorName)) {
         continue;
       }
       if (typeof argumentCount === 'number' &&

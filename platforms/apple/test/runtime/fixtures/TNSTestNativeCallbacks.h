@@ -122,3 +122,14 @@ typedef UIView TNSPlatformView;
 - (void)methodWithoutImplementation;
 - (NSRange)structMethodWithoutImplementation:(NSRange)range;
 @end
+
+// Names that start like a method family (alloc, init, copy) without belonging
+// to it, or that belong to it but do not return an object.
+@interface TNSMethodFamilyNames : NSObject
++ (NSInteger)allocCount;
+- (NSInteger)initCount;
+- (NSString*)initialValue;
+- (void)initializeValue;
+- (NSObject*)holder;
+- (NSObject*)copyrightHolder;
+@end
