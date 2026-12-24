@@ -15,6 +15,7 @@
 
 ### Apple
 
+- QuickJS + Node-API: errors thrown as `TypeError`, `RangeError` or `SyntaxError` are now instances of those types instead of plain errors.
 - Fixed native calls such as `NSMutableArray.alloc()` occasionally returning `undefined`, calling a native class constructor without `new` (as TypeScript's ES5 classes do), and an internal `napi_external` key showing up on wrapped objects, on QuickJS with the Node-API bridge.
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
