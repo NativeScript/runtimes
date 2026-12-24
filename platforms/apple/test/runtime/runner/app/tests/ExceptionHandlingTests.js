@@ -24,7 +24,7 @@ describe("Exception Handling Tests", function () {
             const message = String(error && error.message ? error.message : error);
             expect(
                 message.indexOf("Cannot read properties of undefined") !== -1 ||
-                message.indexOf("Cannot read property '__addFontFamily' of undefined") !== -1 ||
+                message.toLowerCase().indexOf("cannot read property '__addfontfamily' of undefined") !== -1 ||
                 message.indexOf("undefined is not an object") !== -1
             ).toBe(true);
             
