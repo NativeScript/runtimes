@@ -4,6 +4,7 @@
 
 ### Android
 
+- Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
 - Fix data races on per-runtime statics (array constructors, the JSON stringify helper and the app root path) when workers start or stop.
 - JSI: fix a data race on the console timer map when workers start or stop.
 - Node-API: fix `console.time` and `console.timeEnd` reading a timer map entry that was never created.
@@ -18,6 +19,7 @@
 
 ### Apple
 
+- Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
 - Node-API on QuickJS: using an object after `__releaseNativeCounterpart` throws instead of crashing.
 - QuickJS + Node-API: fixed two startup crashes (creating a symbol without a description, and `napi_unwrap` returning engine data for objects that were never wrapped).
 - Node-API: fix the JSC build on Apple failing to link (`napi_get_instance_data` undefined).

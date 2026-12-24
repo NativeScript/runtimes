@@ -980,7 +980,7 @@ napi_status napi_create_uint32(napi_env env, uint32_t value,
   CHECK_ARG(env)
   CHECK_ARG(result)
 
-  JSValue jsValue = JS_NewInt32(env->context, value);
+  JSValue jsValue = JS_NewInt64(env->context, value);
   return CreateScopedResult(env, jsValue, result);
 }
 
