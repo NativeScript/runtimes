@@ -1838,7 +1838,10 @@ JsValue MetadataNode::NullValueOfCallback(JsRuntime &rt, const JsValue &thisVal,
 bool MetadataNode::IsInstanceReceiver(JsRuntime &rt, const JsValue &jsThis) {
     // Real instances are host-object proxies; the class prototype is not. A
     // non-host receiver means someone touched Class.prototype.<member>.
-    return Runtime::GetRuntime(rt)->GetObjectManager()->IsHostObject(jsThis);
+    // The proxy forwards to the instance behind it where the engine routes every
+    // access through the host object (QuickJS, JSC, Hermes).
+    auto objectManager = Runtime::GetRuntime(rt)->GetObjectManager();
+    return objectManager->IsHostObject(jsThis) || objectManager->IsRuntimeJsObject(jsThis);
 }
 
 JsValue MetadataNode::FieldAccessorGetterCallback(JsRuntime &rt, const JsValue &thisVal,

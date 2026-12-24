@@ -4,6 +4,7 @@
 
 ### Android
 
+- Assigning to a Kotlin or bean property calls the setter again, on QuickJS with Node-API and on QuickJS, Hermes and JSC with JSI.
 - Node-API: a value that cannot convert to a number throws the conversion error on QuickJS, and a BigInt is rejected on JSC, instead of passing `NaN` or a converted value to Java.
 - Node-API on QuickJS and JSC: methods can be called with `new`, as on V8.
 - Node-API on QuickJS and JSC: a typed array or `DataView` with a byte offset passes its own bytes to native code, not the start of the buffer.
