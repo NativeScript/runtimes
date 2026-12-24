@@ -5,6 +5,11 @@
 ### Android
 
 - Node-API on QuickJS and JSC: methods can be called with `new`, as on V8.
+- Node-API on QuickJS and JSC: a typed array or `DataView` with a byte offset passes its own bytes to native code, not the start of the buffer.
+- Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
+- Fix data races on per-runtime statics (array constructors, the JSON stringify helper and the app root path) when workers start or stop.
+- JSI: fix a data race on the console timer map when workers start or stop.
+- Node-API: fix `console.time` and `console.timeEnd` reading a timer map entry that was never created.
 - Pass strings across the JNI bridge as UTF-16, cache the thread's JNIEnv, resolve primitive and String call sites without the overload matcher, resolve return classes once per call site, create wrappers on the class prototype, read numeric array arguments in bulk, create `ArrayBuffer.from` without `ByteBuffer.isDirect`, and speed up object lifecycle and call paths.
 - Release Java-returned wrappers when JavaScript drops them, and release JS errors handed to Java instead of leaking a handle per throw.
 - Keep native tombstones and record runtime crash breadcrumbs.
@@ -17,6 +22,14 @@
 ### Apple
 
 - Node-API on QuickJS and JSC: native functions can be called with `new`, as on V8.
+- Node-API on QuickJS and JSC: native code receives the bytes of a typed array or `DataView` view, not the start of its buffer.
+- Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
+- Node-API on QuickJS: using an object after `__releaseNativeCounterpart` throws instead of crashing.
+- QuickJS + Node-API: fixed two startup crashes (creating a symbol without a description, and `napi_unwrap` returning engine data for objects that were never wrapped).
+- Node-API: fix the JSC build on Apple failing to link (`napi_get_instance_data` undefined).
+- JSC: `napi_add_finalizer` on a wrapped object, and wrapping again after `napi_remove_wrap`, no longer fail.
+- JSC: `napi_unwrap` on a value that isn't an object returns an error instead of crashing.
+- JSC + Node-API: JS subclasses of native classes keep their own native class without clearing their parent's, native constructors have `apply` and `call`, and internal keys no longer appear in `Object.getOwnPropertyNames`.
 - Generate macOS metadata against the SDK version instead of macOS 11, so APIs added since then (ScreenCaptureKit capture classes, `NSGlassEffectView`, …) are available. Classes missing on the running OS resolve to `undefined`.
 - Node-API: enter a Node callback scope for Objective-C callbacks that arrive with no JS on the stack, so hosts that own the run loop (Electron's main process) no longer abort on the first callback.
 - Node-API: classes from frameworks loaded after startup (e.g. ScreenCaptureKit's `SCWindow`) wrap as their real class, including `Class` values returned from native code.
