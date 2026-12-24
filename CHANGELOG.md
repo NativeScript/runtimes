@@ -4,6 +4,7 @@
 
 ### Android
 
+- JSI: fix a data race on the console timer map when workers start or stop.
 - Node-API: fix `console.time` and `console.timeEnd` reading a timer map entry that was never created.
 - Pass strings across the JNI bridge as UTF-16, cache the thread's JNIEnv, resolve primitive and String call sites without the overload matcher, resolve return classes once per call site, create wrappers on the class prototype, read numeric array arguments in bulk, create `ArrayBuffer.from` without `ByteBuffer.isDirect`, and speed up object lifecycle and call paths.
 - Release Java-returned wrappers when JavaScript drops them, and release JS errors handed to Java instead of leaking a handle per throw.
