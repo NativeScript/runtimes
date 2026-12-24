@@ -517,12 +517,16 @@ class ConstructorInfo : public NativeInfo {
       JSObjectRef list = JSValueToObject(ctx, arguments[1], exception);
       JSValueRef length =
           JSObjectGetProperty(ctx, list, JSString("length"), exception);
-      unsigned count =
-          static_cast<unsigned>(JSValueToNumber(ctx, length, exception));
+      double number = *exception == nullptr
+                          ? JSValueToNumber(ctx, length, exception)
+                          : 0;
+      unsigned count = number > 0 ? static_cast<unsigned>(number) : 0;
       for (unsigned i = 0; i < count; i++) {
         spread.push_back(JSObjectGetPropertyAtIndex(ctx, list, i, exception));
+        if (*exception != nullptr) break;
       }
     }
+    if (*exception != nullptr) return JSValueMakeUndefined(ctx);
     return InvokeAsFunction(ctx, constructor,
                             argumentCount > 0 ? arguments[0] : nullptr,
                             spread.size(), spread.data(), exception);
