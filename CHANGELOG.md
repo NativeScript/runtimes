@@ -22,6 +22,8 @@
 
 ### Apple
 
+- QuickJS + Node-API: errors thrown as `TypeError`, `RangeError` or `SyntaxError` are now instances of those types instead of plain errors.
+- Fixed native calls such as `NSMutableArray.alloc()` occasionally returning `undefined`, calling a native class constructor without `new` (as TypeScript's ES5 classes do), and an internal `napi_external` key showing up on wrapped objects, on QuickJS with the Node-API bridge.
 - Node-API: a failed number conversion now throws on QuickJS, and a BigInt is rejected on JSC.
 - Node-API on QuickJS and JSC: native functions can be called with `new`, as on V8.
 - Node-API on QuickJS and JSC: native code receives the bytes of a typed array or `DataView` view, not the start of its buffer.

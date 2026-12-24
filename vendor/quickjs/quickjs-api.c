@@ -600,6 +600,20 @@ napi_status napi_throw(napi_env env, napi_value error) {
   return napi_clear_last_error(env);
 }
 
+// JS_NewError only makes plain errors, which fail an instanceof check.
+static JSValue NewErrorOfType(JSContext* context, const char* type) {
+  JSValue global = JS_GetGlobalObject(context);
+  JSValue constructor = JS_GetPropertyStr(context, global, type);
+  JSValue error = JS_CallConstructor(context, constructor, 0, NULL);
+  JS_FreeValue(context, constructor);
+  JS_FreeValue(context, global);
+  if (JS_IsException(error)) {
+    JS_FreeValue(context, JS_GetException(context));
+    return JS_NewError(context);
+  }
+  return error;
+}
+
 napi_status napi_throw_error(napi_env env, const char* code, const char* msg) {
   CHECK_ARG(env)
   CHECK_ARG(msg)
@@ -630,7 +644,7 @@ napi_status napi_throw_range_error(napi_env env, const char* code,
     return napi_pending_exception;
   }
 
-  JSValue error = JS_NewError(env->context);
+  JSValue error = NewErrorOfType(env->context, "RangeError");
   JS_SetPropertyStr(env->context, error, "message",
                     JS_NewString(env->context, msg));
 
@@ -638,9 +652,6 @@ napi_status napi_throw_range_error(napi_env env, const char* code,
     JS_SetPropertyStr(env->context, error, "code",
                       JS_NewString(env->context, code));
   }
-
-  JS_SetPropertyStr(env->context, error, "name",
-                    JS_NewString(env->context, "RangeError"));
 
   JS_Throw(env->context, error);
 
@@ -656,7 +667,7 @@ napi_status napi_throw_type_error(napi_env env, const char* code,
     return napi_pending_exception;
   }
 
-  JSValue error = JS_NewError(env->context);
+  JSValue error = NewErrorOfType(env->context, "TypeError");
   JS_SetPropertyStr(env->context, error, "message",
                     JS_NewString(env->context, msg));
 
@@ -664,9 +675,6 @@ napi_status napi_throw_type_error(napi_env env, const char* code,
     JS_SetPropertyStr(env->context, error, "code",
                       JS_NewString(env->context, code));
   }
-
-  JS_SetPropertyStr(env->context, error, "name",
-                    JS_NewString(env->context, "TypeError"));
 
   JS_Throw(env->context, error);
 
@@ -731,7 +739,7 @@ napi_status napi_create_type_error(napi_env env, napi_value code,
   CHECK_ARG(env)
   CHECK_ARG(result)
 
-  JSValue error = JS_NewError(env->context);
+  JSValue error = NewErrorOfType(env->context, "TypeError");
   JS_SetPropertyStr(env->context, error, "message",
                     JS_DupValue(env->context, *((JSValue*)msg)));
 
@@ -739,9 +747,6 @@ napi_status napi_create_type_error(napi_env env, napi_value code,
     JS_SetPropertyStr(env->context, error, "code",
                       JS_DupValue(env->context, *((JSValue*)code)));
   }
-
-  JS_SetPropertyStr(env->context, error, "name",
-                    JS_NewString(env->context, "TypeError"));
 
   return CreateScopedResult(env, error, result);
 }
@@ -751,7 +756,7 @@ napi_status napi_create_range_error(napi_env env, napi_value code,
   CHECK_ARG(env)
   CHECK_ARG(result)
 
-  JSValue error = JS_NewError(env->context);
+  JSValue error = NewErrorOfType(env->context, "RangeError");
   JS_SetPropertyStr(env->context, error, "message",
                     JS_DupValue(env->context, *((JSValue*)msg)));
 
@@ -759,9 +764,6 @@ napi_status napi_create_range_error(napi_env env, napi_value code,
     JS_SetPropertyStr(env->context, error, "code",
                       JS_DupValue(env->context, *((JSValue*)code)));
   }
-
-  JS_SetPropertyStr(env->context, error, "name",
-                    JS_NewString(env->context, "RangeError"));
 
   return CreateScopedResult(env, error, result);
 }
@@ -771,7 +773,7 @@ napi_status napi_create_syntax_error(napi_env env, napi_value code,
   CHECK_ARG(env)
   CHECK_ARG(result)
 
-  JSValue error = JS_NewError(env->context);
+  JSValue error = NewErrorOfType(env->context, "SyntaxError");
   JS_SetPropertyStr(env->context, error, "message",
                     JS_DupValue(env->context, *((JSValue*)msg)));
 
@@ -779,9 +781,6 @@ napi_status napi_create_syntax_error(napi_env env, napi_value code,
     JS_SetPropertyStr(env->context, error, "code",
                       JS_DupValue(env->context, *((JSValue*)code)));
   }
-
-  JS_SetPropertyStr(env->context, error, "name",
-                    JS_NewString(env->context, "SyntaxError"));
 
   return CreateScopedResult(env, error, result);
 }
@@ -884,8 +883,10 @@ napi_status napi_get_reference_value(napi_env env, napi_ref ref,
   CHECK_ARG(ref)
   CHECK_ARG(result)
 
+  *result = NULL;
+
   if (!ref->referenceCount && JS_IsUndefined(ref->value)) {
-    return CreateScopedResult(env, JS_UNDEFINED, result);
+    return napi_clear_last_error(env);
   }
 
   JSValue value;
@@ -893,6 +894,9 @@ napi_status napi_get_reference_value(napi_env env, napi_ref ref,
     value = JS_DupValue(env->context, ref->value);
   } else {
     value = JS_WeakRef_Deref(env->context, ref->value);
+    if (JS_IsUndefined(value)) {
+      return napi_clear_last_error(env);
+    }
   }
 
   return CreateScopedResult(env, value, result);
@@ -3305,6 +3309,11 @@ napi_status napi_get_new_target(napi_env env, napi_callback_info callbackInfo,
   CHECK_ARG(callbackInfo)
   CHECK_ARG(result)
 
+  if (JS_IsUndefined(callbackInfo->newTarget)) {
+    *result = NULL;
+    return napi_clear_last_error(env);
+  }
+
   return CreateScopedResult(
       env, JS_DupValue(env->context, callbackInfo->newTarget), result);
 }
@@ -3363,9 +3372,16 @@ static JSValue CallConstructor(JSContext* context, JSValueConst newTarget,
   FunctionInfo* constructorInfo =
       (FunctionInfo*)JS_GetOpaque(*data, env->runtime->constructorClassId);
 
-  JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
-  JSValue thisValue = JS_NewObjectProto(context, prototype);
-  JS_FreeValue(context, prototype);
+  // QuickJS passes `this` in place of newTarget when called without `new`.
+  JSValue thisValue;
+  if (JS_IsConstructor(context, newTarget)) {
+    JSValue prototype = JS_GetPropertyStr(context, newTarget, "prototype");
+    thisValue = JS_NewObjectProto(context, prototype);
+    JS_FreeValue(context, prototype);
+  } else {
+    thisValue = JS_DupValue(context, newTarget);
+    newTarget = JS_UNDEFINED;
+  }
 
   struct napi_callback_info__ callbackInfo = {newTarget, thisValue, argv,
                                               constructorInfo->data, argc};
@@ -3502,7 +3518,8 @@ napi_status napi_wrap(napi_env env, napi_value jsObject, void* nativeObject,
   JS_SetOpaque(jsValue, externalInfo);
   JS_SetOpaque(external, externalInfo);
 
-  JS_SetProperty(env->context, jsValue, env->atoms.napi_external, external);
+  JS_DefinePropertyValue(env->context, jsValue, env->atoms.napi_external,
+                         external, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
 
   if (result) {
     napi_ref ref;
@@ -4474,7 +4491,9 @@ napi_status qjs_create_napi_env(napi_env* env, napi_runtime runtime) {
   JS_SetRuntimeOpaque(runtime->runtime, *env);
 
   // Create runtime atoms
-  (*env)->atoms.napi_external = JS_NewAtom(context, "napi_external");
+  JSValue externalSymbol = JS_NewSymbol(context, "napi_external", false);
+  (*env)->atoms.napi_external = JS_ValueToAtom(context, externalSymbol);
+  JS_FreeValue(context, externalSymbol);
   (*env)->atoms.registerFinalizer = JS_NewAtom(context, "register");
   (*env)->atoms.name = JS_NewAtom(context, "name");
   (*env)->atoms.constructor = JS_NewAtom(context, "constructor");
