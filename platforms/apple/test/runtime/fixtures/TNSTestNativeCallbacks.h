@@ -74,6 +74,8 @@ typedef UIView TNSPlatformView;
 + (NSString*)callRecursively:(NSString* (^)())block;
 
 + (NSString*)callOnThread:(NSString* (^)())block;
++ (void)passStackBlockReturning:(NSInteger)value
+                       consumer:(void (^)(NSInteger (^block)(void)))consumer;
 
 - (void (^)())getBlock;
 - (void (^)())getBlockFromNative;
@@ -111,4 +113,9 @@ typedef UIView TNSPlatformView;
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithHiddenConformance;
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithDeclaredConformance;
 + (id<TNSProtocolOnlyBlockProtocol>)createPrivateImplementor;
+@end
+
+@interface TNSUnimplementedMembers : NSObject
+- (void)methodWithoutImplementation;
+- (NSRange)structMethodWithoutImplementation:(NSRange)range;
 @end

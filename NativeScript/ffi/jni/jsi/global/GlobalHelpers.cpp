@@ -1,3 +1,5 @@
+#include <mutex>
+#include <unordered_map>
 #include "GlobalHelpers.h"
 #include "ArgConverter.h"
 #include "CallbackHandlers.h"
@@ -13,13 +15,17 @@ using namespace std;
 using namespace tns;
 
 // Keyed by JsRuntime::identity(); &rt is not stable across callbacks.
-static robin_hood::unordered_map<const void *, JsFunction> rtToPersistentSmartJSONStringify =
-        robin_hood::unordered_map<const void *, JsFunction>();
+// Node-based so a returned pointer survives inserts by other runtimes.
+static std::unordered_map<const void *, JsFunction> rtToPersistentSmartJSONStringify;
+static std::mutex s_smartStringifyMutex;
 
 static JsFunction *GetSmartJSONStringifyFunction(JsRuntime &rt) {
-    auto it = rtToPersistentSmartJSONStringify.find(rt.identity());
-    if (it != rtToPersistentSmartJSONStringify.end()) {
-        return &it->second;
+    {
+        std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
+        auto it = rtToPersistentSmartJSONStringify.find(rt.identity());
+        if (it != rtToPersistentSmartJSONStringify.end()) {
+            return &it->second;
+        }
     }
 
     const char * smartStringifyFunctionScript = R"(
@@ -66,6 +72,7 @@ static JsFunction *GetSmartJSONStringifyFunction(JsRuntime &rt) {
         return nullptr;
     }
 
+    std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
     auto emplaced = rtToPersistentSmartJSONStringify.emplace(rt.identity(), object.asFunction(rt));
     return &emplaced.first->second;
 }
@@ -217,5 +224,6 @@ JsObject tns::GlobalHelpers::CreateError(JsRuntime &rt, const std::string &messa
 }
 
 void tns::GlobalHelpers::onDisposeRuntime(JsRuntime &rt) {
+    std::lock_guard<std::mutex> lock(s_smartStringifyMutex);
     rtToPersistentSmartJSONStringify.erase(rt.identity());
 }
