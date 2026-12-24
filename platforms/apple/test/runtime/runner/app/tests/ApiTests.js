@@ -1261,12 +1261,7 @@ describe(module.id, function () {
         }
         NativeClass(TNSClassSyntaxObject);
         expect(TNSClassSyntaxObject.new().respondsToSelector("classSyntaxMethod")).toBe(true);
-        // JSC's C API doesn't pass new.target to a native constructor.
-        var isJscNodeApi = !global.__nativeScriptNativeApi &&
-            global.process && global.process.versions && global.process.versions.engine === "jsc";
-        if (!isJscNodeApi) {
-            expect(new TNSClassSyntaxObject().respondsToSelector("classSyntaxMethod")).toBe(true);
-        }
+        expect(new TNSClassSyntaxObject().respondsToSelector("classSyntaxMethod")).toBe(true);
 
         var controller = NSObjectController.new();
         controller.objectClass = TNSClassSyntaxObject;

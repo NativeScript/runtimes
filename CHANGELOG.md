@@ -4,6 +4,7 @@
 
 ### Android
 
+- Node-API on JSC: native constructors are ordinary functions that see `new.target`, as on other engines.
 - Assigning to a Kotlin or bean property calls the setter again, on QuickJS with Node-API and on QuickJS, Hermes and JSC with JSI.
 - Node-API: a value that cannot convert to a number throws the conversion error on QuickJS, and a BigInt is rejected on JSC, instead of passing `NaN` or a converted value to Java.
 - Node-API on QuickJS and JSC: methods can be called with `new`, as on V8.
@@ -25,6 +26,7 @@
 
 ### Apple
 
+- JSC + Node-API: `new X()` on a JavaScript class that extends a native class creates an instance of X instead of its parent, and native constructors are ordinary functions, as on other engines.
 - arm64: an Objective-C exception raised by a call or callback that goes through libffi, such as an out-of-range `substringWithRange`, throws a JavaScript error instead of aborting the process.
 - Free JavaScript callbacks passed as C function pointers to functions known to stop using them, such as `dispatch_async_f`, `dispatch_sync_f`, `qsort` and `CFArrayApplyFunction`. They used to stay in memory for the life of the runtime.
 - Node-API: calling a C function pointer to a JavaScript function after its environment is gone (for example a terminated Node worker) returns zero instead of crashing.

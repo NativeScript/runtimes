@@ -42,13 +42,12 @@ struct napi_env__ {
   napi_finalize instance_data_finalize_cb{};
   void* instance_data_finalize_hint{};
 
-  JSValueRef constructor_info_symbol{};
   JSValueRef function_info_symbol{};
   JSValueRef reference_info_symbol{};
   JSValueRef wrapper_info_symbol{};
   JSValueRef type_tag_symbol{};
-  // Prototype of every constructor made by napi_define_class.
-  JSObjectRef constructor_prototype{};
+  // Makes the JS functions that napi_define_class returns.
+  JSObjectRef constructor_factory{};
 
   const std::thread::id thread_id{std::this_thread::get_id()};
 
@@ -69,7 +68,6 @@ struct napi_env__ {
       napi_envs[context] = this;
     }
     JSGlobalContextRetain(context);
-    init_symbol(constructor_info_symbol, "NS_ConstructorInfo");
     init_symbol(function_info_symbol, "NS_FunctionInfo");
     init_symbol(reference_info_symbol, "NS_ReferenceInfo");
     init_symbol(wrapper_info_symbol, "NS_WrapperInfo");
@@ -83,14 +81,13 @@ struct napi_env__ {
     // holds the last reference (e.g. a terminating worker), turning the
     // subsequent unprotect calls into a use-after-free crash.
     deinit_refs();
-    if (constructor_prototype != nullptr) {
-      JSValueUnprotect(context, constructor_prototype);
+    if (constructor_factory != nullptr) {
+      JSValueUnprotect(context, constructor_factory);
     }
     deinit_symbol(type_tag_symbol);
     deinit_symbol(wrapper_info_symbol);
     deinit_symbol(reference_info_symbol);
     deinit_symbol(function_info_symbol);
-    deinit_symbol(constructor_info_symbol);
     {
       std::lock_guard<std::mutex> lock(napi_envs_mutex);
       napi_envs.erase(context);

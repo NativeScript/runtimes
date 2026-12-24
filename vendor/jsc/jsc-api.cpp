@@ -335,92 +335,40 @@ class ConstructorInfo : public NativeInfo {
  public:
   static const NativeType StaticType = NativeType::Constructor;
 
+  // A constructor made by the C API isn't told new.target, so a JS subclass
+  // would be constructed as its native parent. A JS function gets it, and is
+  // callable and inherits from Function.prototype as on other engines.
   static napi_status Create(napi_env env, const char* utf8name, size_t length,
                             napi_callback cb, void* data, napi_value* result) {
-    ConstructorInfo* info{new ConstructorInfo(env, utf8name, length, cb, data)};
-    if (info == nullptr) {
-      return napi_set_last_error(env, napi_generic_failure);
+    napi_value name{};
+    CHECK_NAPI(napi_create_string_utf8(env, utf8name, length, &name));
+
+    if (env->constructor_factory == nullptr) {
+      JSValueRef exception{};
+      JSValueRef factory = JSEvaluateScript(
+          env->context,
+          JSString("(function (name, construct) {"
+                   "  'use strict';"
+                   "  return { [name]: function () {"
+                   "    return construct(new.target, this, ...arguments);"
+                   "  } }[name];"
+                   "})"),
+          nullptr, nullptr, 0, &exception);
+      CHECK_JSC(env, exception);
+      env->constructor_factory =
+          JSValueToObject(env->context, factory, &exception);
+      CHECK_JSC(env, exception);
+      JSValueProtect(env->context, env->constructor_factory);
     }
 
-    JSObjectRef constructor{
-        JSObjectMakeConstructor(env->context, info->_class, CallAsConstructor)};
-
-    // Give the constructor a non-writable own `Symbol.hasInstance` equal to
-    // the built-in default (Function.prototype[@@hasInstance], i.e. the
-    // OrdinaryHasInstance handler). JSObjectMakeConstructor produces an
-    // object whose prototype chain does not include Function.prototype, so
-    // `Class[Symbol.hasInstance]` would otherwise be `undefined` — unlike
-    // V8/QuickJS where these constructors are ordinary functions that
-    // inherit the (non-writable) default. That gap lets the TypeScript
-    // `__extends` helper's defensive `child[Symbol.hasInstance] = fn`
-    // assignment SUCCEED on JSC (it is a silent no-op elsewhere because the
-    // inherited default is non-writable), installing a broken own
-    // @@hasInstance that reduces `x instanceof ExtendedClass` to the
-    // always-false `x instanceof <native extended ctor>`. Defining the
-    // default here as a non-writable own property restores the correct
-    // `instanceof` behaviour WITHOUT reparenting the constructor to
-    // Function.prototype (which would also override its class-name
-    // `toString`).
-    {
-      JSObjectRef jsGlobal = JSContextGetGlobalObject(env->context);
-      JSValueRef symbolVal = JSObjectGetProperty(env->context, jsGlobal,
-                                                 JSString("Symbol"), nullptr);
-      JSObjectRef symbolCtor =
-          JSValueToObject(env->context, symbolVal, nullptr);
-      JSValueRef funcVal = JSObjectGetProperty(env->context, jsGlobal,
-                                               JSString("Function"), nullptr);
-      JSObjectRef funcCtor = JSValueToObject(env->context, funcVal, nullptr);
-      if (symbolCtor != nullptr && funcCtor != nullptr) {
-        JSValueRef hasInstanceKey = JSObjectGetProperty(
-            env->context, symbolCtor, JSString("hasInstance"), nullptr);
-        JSValueRef funcProtoVal = JSObjectGetProperty(
-            env->context, funcCtor, JSString("prototype"), nullptr);
-        JSObjectRef funcProto =
-            JSValueToObject(env->context, funcProtoVal, nullptr);
-        if (hasInstanceKey != nullptr &&
-            JSValueIsSymbol(env->context, hasInstanceKey) &&
-            funcProto != nullptr) {
-          JSValueRef defaultHasInstance = JSObjectGetPropertyForKey(
-              env->context, funcProto, hasInstanceKey, nullptr);
-          if (defaultHasInstance != nullptr &&
-              JSValueIsObject(env->context, defaultHasInstance)) {
-            // Non-writable (blocks the __extends `[[Set]]`
-            // assignment, matching the inherited default's
-            // writability on V8/QuickJS) but CONFIGURABLE, so
-            // interfaces can still install their own java-backed
-            // @@hasInstance via Object.defineProperty
-            // (RegisterSymbolHasInstanceCallback).
-            JSObjectSetPropertyForKey(
-                env->context, constructor, hasInstanceKey, defaultHasInstance,
-                kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontEnum,
-                nullptr);
-          }
-        }
-      }
-    }
-
-    JSObjectSetPrototype(env->context, constructor, ConstructorPrototype(env));
-
+    JSValueRef arguments[] = {
+        ToJSValue(name),
+        JSObjectMake(env->context, Class(), new ConstructorInfo(env, cb, data)),
+    };
     JSValueRef exception{};
-    if (length) {
-      napi_value name;
-      napi_create_string_utf8(env, utf8name, length, &name);
-      JSObjectSetProperty(env->context, constructor, JSString("name"),
-                          ToJSValue(name), kJSPropertyAttributeNone,
-                          &exception);
-    }
-    JSObjectRef prototype{(JSObjectRef)JSObjectGetProperty(
-        env->context, constructor, JSString("prototype"), &exception)};
-
-    //            JSObjectSetPrototype(env->context, prototype,
-    //            JSObjectGetPrototype(env->context, constructor));
-    //            JSObjectSetPrototype(env->context, constructor, prototype);
-
-    NativeInfo::SetNativeInfoKey(env->context, constructor, info->_class,
-                                 env->constructor_info_symbol, info);
-
-    JSObjectSetProperty(env->context, prototype, JSString("constructor"),
-                        constructor, kJSPropertyAttributeNone, &exception);
+    JSValueRef constructor =
+        JSObjectCallAsFunction(env->context, env->constructor_factory, nullptr,
+                               2, arguments, &exception);
     CHECK_JSC(env, exception);
 
     *result = ToNapi(constructor);
@@ -428,152 +376,64 @@ class ConstructorInfo : public NativeInfo {
   }
 
  private:
-  ConstructorInfo(napi_env env, const char* name, size_t length,
-                  napi_callback cb, void* data)
-      : NativeInfo{NativeType::Constructor},
-        _env{env},
-        _name{name, (length == NAPI_AUTO_LENGTH ? std::strlen(name) : length)},
-        _cb{cb},
-        _data{data} {
-    JSClassDefinition classDefinition{kJSClassDefinitionEmpty};
-    classDefinition.className = _name.data();
-    classDefinition.finalize = Finalize;
-    _class = JSClassCreate(&classDefinition);
+  ConstructorInfo(napi_env env, napi_callback cb, void* data)
+      : NativeInfo{NativeType::Constructor}, _env{env}, _cb{cb}, _data{data} {}
+
+  static JSClassRef Class() {
+    static JSClassRef constructorClass = [] {
+      JSClassDefinition definition{kJSClassDefinitionEmpty};
+      definition.className = "NapiConstructorCallback";
+      definition.callAsFunction = Construct;
+      definition.finalize = Finalize;
+      definition.attributes = kJSClassAttributeNoAutomaticPrototype;
+      return JSClassCreate(&definition);
+    }();
+    return constructorClass;
   }
 
-  ~ConstructorInfo() { JSClassRelease(_class); }
-
-  // JSObjectCallAsConstructorCallback
-  static JSObjectRef CallAsConstructor(JSContextRef ctx,
-                                       JSObjectRef constructor,
-                                       size_t argumentCount,
-                                       const JSValueRef arguments[],
-                                       JSValueRef* exception) {
-    ConstructorInfo* info = Find(ctx, constructor);
-    JSObjectRef instance{JSObjectMake(ctx, info->_class, nullptr)};
-    napi_value result = info->Invoke(instance, constructor, argumentCount,
-                                     arguments, exception);
-    return ToJSObject(info->_env, result);
-  }
-
-  static ConstructorInfo* Find(JSContextRef ctx, JSObjectRef constructor) {
-    napi_env env = napi_env__::get(JSContextGetGlobalContext(ctx));
-    return env == nullptr ? nullptr
-                          : NativeInfo::GetNativeInfo<ConstructorInfo>(
-                                ctx, constructor, env->constructor_info_symbol);
-  }
-
-  napi_value Invoke(JSObjectRef thisArg, JSObjectRef newTarget,
-                    size_t argumentCount, const JSValueRef arguments[],
-                    JSValueRef* exception) {
-    // Make sure any errors encountered last time we were in N-API are gone.
-    napi_clear_last_error(_env);
-
-    napi_callback_info__ cbinfo{};
-    cbinfo.thisArg = ToNapi(thisArg);
-    cbinfo.newTarget = ToNapi(newTarget);
-    cbinfo.argc = argumentCount;
-    cbinfo.argv = ToNapi(arguments);
-    cbinfo.data = _data;
-
-    napi_value result = _cb(_env, &cbinfo);
-
-    if (_env->last_exception != nullptr) {
-      *exception = _env->last_exception;
-      _env->last_exception = nullptr;
-    }
-
-    return result;
-  }
-
-  // Constructors made by JSObjectMakeConstructor aren't callable, so `apply`
-  // and `call` (used to chain to a native base class) are provided by a shared
-  // prototype, which keeps them off each constructor's own property names.
-  static JSObjectRef ConstructorPrototype(napi_env env) {
-    if (env->constructor_prototype == nullptr) {
-      JSObjectRef prototype = JSObjectMake(env->context, nullptr, nullptr);
-      JSValueProtect(env->context, prototype);
-      DefineMethod(env->context, prototype, "apply", Apply);
-      DefineMethod(env->context, prototype, "call", Call);
-      env->constructor_prototype = prototype;
-    }
-    return env->constructor_prototype;
-  }
-
-  static void DefineMethod(JSContextRef ctx, JSObjectRef object,
-                           const char* name,
-                           JSObjectCallAsFunctionCallback callback) {
-    JSString key(name);
-    JSObjectSetProperty(ctx, object, key,
-                        JSObjectMakeFunctionWithCallback(ctx, key, callback),
-                        kJSPropertyAttributeDontEnum, nullptr);
-  }
-
-  static JSValueRef Apply(JSContextRef ctx, JSObjectRef, JSObjectRef constructor,
-                          size_t argumentCount, const JSValueRef arguments[],
-                          JSValueRef* exception) {
-    std::vector<JSValueRef> spread;
-    if (argumentCount > 1 && JSValueIsObject(ctx, arguments[1])) {
-      JSObjectRef list = JSValueToObject(ctx, arguments[1], exception);
-      JSValueRef length =
-          JSObjectGetProperty(ctx, list, JSString("length"), exception);
-      double number = *exception == nullptr
-                          ? JSValueToNumber(ctx, length, exception)
-                          : 0;
-      unsigned count = number > 0 ? static_cast<unsigned>(number) : 0;
-      for (unsigned i = 0; i < count; i++) {
-        spread.push_back(JSObjectGetPropertyAtIndex(ctx, list, i, exception));
-        if (*exception != nullptr) break;
-      }
-    }
-    if (*exception != nullptr) return JSValueMakeUndefined(ctx);
-    return InvokeAsFunction(ctx, constructor,
-                            argumentCount > 0 ? arguments[0] : nullptr,
-                            spread.size(), spread.data(), exception);
-  }
-
-  static JSValueRef Call(JSContextRef ctx, JSObjectRef, JSObjectRef constructor,
-                         size_t argumentCount, const JSValueRef arguments[],
-                         JSValueRef* exception) {
-    return InvokeAsFunction(
-        ctx, constructor, argumentCount > 0 ? arguments[0] : nullptr,
-        argumentCount > 0 ? argumentCount - 1 : 0,
-        argumentCount > 0 ? arguments + 1 : nullptr, exception);
-  }
-
-  static JSValueRef InvokeAsFunction(JSContextRef ctx, JSObjectRef constructor,
-                                     JSValueRef thisArg, size_t argumentCount,
-                                     const JSValueRef arguments[],
-                                     JSValueRef* exception) {
-    ConstructorInfo* info = Find(ctx, constructor);
-    if (info == nullptr || thisArg == nullptr ||
-        !JSValueIsObject(ctx, thisArg)) {
+  // Arguments are new.target, this, and those the constructor was given.
+  static JSValueRef Construct(JSContextRef ctx, JSObjectRef function,
+                              JSObjectRef, size_t argumentCount,
+                              const JSValueRef arguments[],
+                              JSValueRef* exception) {
+    ConstructorInfo* info = NativeInfo::Get<ConstructorInfo>(function);
+    if (argumentCount < 2 || !JSValueIsObject(ctx, arguments[1])) {
       JSValueRef message =
           JSValueMakeString(ctx, JSString("Illegal constructor invocation"));
       *exception = JSObjectMakeError(ctx, 1, &message, nullptr);
       return JSValueMakeUndefined(ctx);
     }
 
-    napi_value result =
-        info->Invoke(JSValueToObject(ctx, thisArg, exception), nullptr,
-                     argumentCount, arguments, exception);
-    return result == nullptr ? JSValueMakeUndefined(ctx) : ToJSValue(result);
+    // Make sure any errors encountered last time we were in N-API are gone.
+    napi_clear_last_error(info->_env);
+
+    napi_callback_info__ cbinfo{};
+    cbinfo.thisArg = ToNapi(arguments[1]);
+    cbinfo.newTarget = JSValueIsUndefined(ctx, arguments[0])
+                           ? nullptr
+                           : ToNapi(arguments[0]);
+    cbinfo.argc = argumentCount - 2;
+    cbinfo.argv = ToNapi(arguments + 2);
+    cbinfo.data = info->_data;
+
+    napi_value result = info->_cb(info->_env, &cbinfo);
+
+    if (info->_env->last_exception != nullptr) {
+      *exception = info->_env->last_exception;
+      info->_env->last_exception = nullptr;
+    }
+
+    return result != nullptr ? ToJSValue(result) : JSValueMakeUndefined(ctx);
   }
 
   // JSObjectFinalizeCallback
   static void Finalize(JSObjectRef object) {
-    ConstructorInfo* info = NativeInfo::Get<ConstructorInfo>(object);
-    if (!info) return;
-    assert(info->Type() == NativeType::Constructor);
-    delete info;
+    delete NativeInfo::Get<ConstructorInfo>(object);
   }
 
- private:
   napi_env _env;
-  std::string _name;
   napi_callback _cb;
   void* _data;
-  JSClassRef _class;
 };
 
 namespace xyz {
