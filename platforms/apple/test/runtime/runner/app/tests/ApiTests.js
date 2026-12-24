@@ -1233,6 +1233,13 @@ describe(module.id, function () {
 //         });
 //     }
 
+    it("does not give a class the accessors of a subclass property", function () {
+        if (typeof NSView === "undefined") {
+            return;
+        }
+        expect(typeof NSView.alloc().init().autoscroll).toBe("function");
+    });
+
     it("keeps a block passed in by native code callable after the call", function () {
         var saved = [];
         var keep = function (block) { saved.push(block); };

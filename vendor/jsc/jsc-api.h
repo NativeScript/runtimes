@@ -47,6 +47,8 @@ struct napi_env__ {
   JSValueRef reference_info_symbol{};
   JSValueRef wrapper_info_symbol{};
   JSValueRef type_tag_symbol{};
+  // Prototype of every constructor made by napi_define_class.
+  JSObjectRef constructor_prototype{};
 
   const std::thread::id thread_id{std::this_thread::get_id()};
 
@@ -81,6 +83,9 @@ struct napi_env__ {
     // holds the last reference (e.g. a terminating worker), turning the
     // subsequent unprotect calls into a use-after-free crash.
     deinit_refs();
+    if (constructor_prototype != nullptr) {
+      JSValueUnprotect(context, constructor_prototype);
+    }
     deinit_symbol(type_tag_symbol);
     deinit_symbol(wrapper_info_symbol);
     deinit_symbol(reference_info_symbol);
