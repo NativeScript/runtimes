@@ -1239,4 +1239,13 @@ describe(module.id, function () {
         }
         expect(typeof NSView.alloc().init().autoscroll).toBe("function");
     });
+
+    it("keeps a block passed in by native code callable after the call", function () {
+        var saved = [];
+        var keep = function (block) { saved.push(block); };
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(42, keep);
+        TNSTestNativeCallbacks.passStackBlockReturningConsumer(43, keep);
+        expect(saved[0]()).toBe(42);
+        expect(saved[1]()).toBe(43);
+    });
 });

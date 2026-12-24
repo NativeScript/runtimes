@@ -22,6 +22,7 @@
 
 ### Apple
 
+- Blocks that native code passes to JavaScript, such as completion and decision handlers, are now copied, so they can be called after the method returns.
 - Node-API: a `NativeClass` that native code allocates before JavaScript touches it (collection view cells, `objectClass`) now has its JS methods.
 - Metadata: a class no longer gets property accessors borrowed from a subclass's property of the same name (for example `NSView.autoscroll`).
 - **Breaking:** block parameters typed with CoreFoundation typedefs (`CMSampleBufferRef`, `CGImageRef`, `CFErrorRef`, …) arrive as bridged objects instead of pointers once metadata is regenerated. Pass them straight to native APIs, and remove pointer handling and manual `CFRetain`/`CFRelease`. Generic collection blocks are now typed with the class's type parameter.
