@@ -175,14 +175,23 @@ std::shared_ptr<NativeApiStructObjectHostObject> getNativeStructHostObject(
 Object createNativeStructHostObject(
     Runtime& runtime, std::shared_ptr<NativeApiStructObjectHostObject> host) {
 #if defined(TARGET_ENGINE_JSC) || defined(TARGET_ENGINE_HERMES)
+  auto bridge = host->bridge();
+  bridge->requireOwnerRuntime(runtime);
   Object object(runtime);
   object.setNativeState(runtime,
                         std::make_shared<NativeApiStructObjectState>(host));
-  auto bridge = host->bridge();
-  Value descriptors = bridge->findStructDescriptors(runtime, host->info().get());
+  // The accessors depend only on the field names. The info can't be the key:
+  // types without metadata get a temporary one.
+  std::string fieldNames;
+  if (const auto info = host->info()) {
+    for (const auto& field : info->fields) {
+      fieldNames.append(field.name).push_back(' ');
+    }
+  }
+  Value descriptors = bridge->findStructDescriptors(runtime, fieldNames);
   if (descriptors.isUndefined()) {
     descriptors = Value(runtime, makeNativeStructDescriptors(runtime, host));
-    bridge->rememberStructDescriptors(runtime, host->info().get(), descriptors);
+    bridge->rememberStructDescriptors(runtime, fieldNames, descriptors);
   }
   Function defineProperties =
       runtime.global()

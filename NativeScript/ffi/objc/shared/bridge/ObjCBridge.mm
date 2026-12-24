@@ -1268,16 +1268,19 @@ class NativeApiBridge {
     return Value(runtime, *it->second);
   }
 
-  Value findStructDescriptors(Runtime& runtime, const void* info) const {
-    auto it = structDescriptors_.find(info);
+  Value findStructDescriptors(Runtime& runtime,
+                              const std::string& fieldNames) const {
+    auto it = structDescriptors_.find(fieldNames);
     return it == structDescriptors_.end() ? Value::undefined()
                                           : Value(runtime, *it->second);
   }
 
-  void rememberStructDescriptors(Runtime& runtime, const void* info,
+  void rememberStructDescriptors(Runtime& runtime,
+                                 const std::string& fieldNames,
                                  const Value& descriptors) {
     if (!runtimeValuesReleased()) {
-      structDescriptors_[info] = std::make_shared<Value>(runtime, descriptors);
+      structDescriptors_[fieldNames] =
+          std::make_shared<Value>(runtime, descriptors);
     }
   }
 
@@ -2561,7 +2564,7 @@ class NativeApiBridge {
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> classValues_;
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> classPrototypes_;
   std::unordered_map<uintptr_t, std::shared_ptr<Value>> pointerValues_;
-  std::unordered_map<const void*, std::shared_ptr<Value>> structDescriptors_;
+  std::unordered_map<std::string, std::shared_ptr<Value>> structDescriptors_;
   mutable std::mutex objectExpandosMutex_;
   std::unordered_map<
       uintptr_t,
