@@ -4,6 +4,7 @@
 
 ### Android
 
+- Node-API: a value that cannot convert to a number throws the conversion error on QuickJS, and a BigInt is rejected on JSC, instead of passing `NaN` or a converted value to Java.
 - Node-API on QuickJS and JSC: methods can be called with `new`, as on V8.
 - Node-API on QuickJS and JSC: a typed array or `DataView` with a byte offset passes its own bytes to native code, not the start of the buffer.
 - Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
@@ -21,6 +22,7 @@
 
 ### Apple
 
+- Node-API: a failed number conversion now throws on QuickJS, and a BigInt is rejected on JSC.
 - Node-API on QuickJS and JSC: native functions can be called with `new`, as on V8.
 - Node-API on QuickJS and JSC: native code receives the bytes of a typed array or `DataView` view, not the start of its buffer.
 - Node-API on QuickJS: unsigned 32-bit values above 2147483647 no longer arrive as negative numbers.
