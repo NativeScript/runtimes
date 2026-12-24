@@ -2,6 +2,8 @@
 	path = libffi
 	url = https://github.com/NativeScript/libffi.git
 	branch = darind/v8-ios
+	# scripts/build_libffi.js applies scripts/patches to the work tree.
+	ignore = dirty
 [submodule "vendor/quickjs/source_ng"]
 	path = vendor/quickjs/source_ng
 	url = https://github.com/quickjs-ng/quickjs

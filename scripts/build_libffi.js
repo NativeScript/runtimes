@@ -67,6 +67,15 @@ async function main() {
     CFLAGS: "-w",
   };
 
+  // Assembles the arm64 code with unwind info, so that exceptions can pass
+  // through ffi_call and closures.
+  run("git", ["checkout", "--", "src/aarch64/sysv.S"], { cwd: libffiDir, env });
+  run(
+    "git",
+    ["apply", path.join(__dirname, "patches", "libffi-arm64-unwind.patch")],
+    { cwd: libffiDir, env },
+  );
+
   try {
     await fs.access(libffiPath("configure"));
   } catch {
@@ -176,12 +185,13 @@ async function configureBuildTarget(target, libffiPath, baseEnv) {
 function buildTargetEnv(baseEnv, target) {
   return {
     ...baseEnv,
-    CC: `xcrun -sdk ${target.sdk} clang -arch ${target.arch}`,
+    // The minimum version belongs in CC: configure drops it from CFLAGS.
+    CC: `xcrun -sdk ${target.sdk} clang -arch ${target.arch} ${target.minVersionFlag}`,
     LD: `xcrun -sdk ${target.sdk} ld -arch ${target.arch}`,
-    CFLAGS: `${target.minVersionFlag} -w`,
-    // Old libffi asm trips Apple clang's CFI handling on modern toolchains.
-    // Force configure to skip CFI pseudo-op usage in generated config headers.
-    gcc_cv_as_cfi_pseudo_op: "no",
+    CFLAGS: "-w",
+    // The x86_64 asm trips Apple clang's CFI handling and carries its own unwind
+    // info, so only arm64 uses the CFI pseudo-ops.
+    gcc_cv_as_cfi_pseudo_op: target.arch === "arm64" ? "yes" : "no",
   };
 }
 
