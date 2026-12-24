@@ -2,6 +2,7 @@
 // Created by pkanev on 12/8/2017.
 //
 
+#include <mutex>
 #include <assert.h>
 #include <android/log.h>
 #include <cstdlib>
@@ -36,9 +37,19 @@ const char *Console::LOG_TAG = "JS";
 std::map<napi_env, std::map<std::string, double>> Console::s_envToConsoleTimersMap;
 int Console::m_maxLogcatObjectSize;
 
+namespace {
+// Guards the map only; each entry belongs to its env.
+std::mutex s_timersMutex;
+}
+
 void Console::createConsole(napi_env env, ConsoleCallback callback, const int maxLogcatObjectSize, const bool forceLog) {
     m_callback = callback;
     m_maxLogcatObjectSize = maxLogcatObjectSize;
+
+    {
+        std::lock_guard<std::mutex> lock(s_timersMutex);
+        s_envToConsoleTimersMap.emplace(env, std::map<std::string, double>());
+    }
 
     napi_status status;
 
@@ -538,16 +549,19 @@ napi_value Console::timeCallback(napi_env env, napi_callback_info info) {
             label = napi_util::get_string_value(env, args[0]);
         }
 
+        std::unique_lock<std::mutex> lock(s_timersMutex);
         auto it = Console::s_envToConsoleTimersMap.find(env);
         if (it == Console::s_envToConsoleTimersMap.end()) {
-            // throw?
+            return nullptr;
         }
+        auto &timersMap = it->second;
+        lock.unlock();
 
         auto nano = std::chrono::time_point_cast<std::chrono::microseconds>(
                 std::chrono::system_clock::now());
         double timeStamp = nano.time_since_epoch().count();
 
-        it->second.insert(std::make_pair(label, timeStamp));
+        timersMap.insert(std::make_pair(label, timeStamp));
     }
     catch (NativeScriptException &e) {
         e.ReThrowToNapi(env);
@@ -581,12 +595,13 @@ napi_value Console::timeEndCallback(napi_env env, napi_callback_info info) {
             label = napi_util::get_string_value(env, args[0]);
         }
 
+        std::unique_lock<std::mutex> lock(s_timersMutex);
         auto it = Console::s_envToConsoleTimersMap.find(env);
         if (it == Console::s_envToConsoleTimersMap.end()) {
-            // throw?
+            return nullptr;
         }
-
-        std::map<std::string, double> timersMap = it->second;
+        auto &timersMap = it->second;
+        lock.unlock();
 
         auto itTimersMap = timersMap.find(label);
         if (itTimersMap == timersMap.end()) {
@@ -606,7 +621,7 @@ napi_value Console::timeEndCallback(napi_env env, napi_callback_info info) {
         double endTimeStamp = nano.time_since_epoch().count();
         double startTimeStamp = itTimersMap->second;
 
-        it->second.erase(label);
+        timersMap.erase(label);
 
         double diffMicroseconds = endTimeStamp - startTimeStamp;
         double diffMilliseconds = diffMicroseconds / 1000.0;
@@ -639,6 +654,7 @@ napi_value Console::timeEndCallback(napi_env env, napi_callback_info info) {
 }
 
 void Console::onDisposeEnv(napi_env env) {
+    std::lock_guard<std::mutex> lock(s_timersMutex);
     s_envToConsoleTimersMap.erase(env);
 }
 
