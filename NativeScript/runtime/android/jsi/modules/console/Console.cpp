@@ -2,6 +2,7 @@
 // Created by pkanev on 12/8/2017.
 //
 
+#include <mutex>
 #include <assert.h>
 #include <android/log.h>
 #include <cstdlib>
@@ -298,13 +299,19 @@ engine::Value traceCallback(engine::Runtime &rt, const engine::Value &, const en
     return engine::Value::undefined();
 }
 
+// Guards the map only; each entry belongs to its runtime.
+std::mutex s_timersMutex;
+
 }  // namespace
 
 void Console::createConsole(engine::Runtime &rt, const int maxLogcatObjectSize,
                             const bool forceLog) {
     m_maxLogcatObjectSize = maxLogcatObjectSize;
 
-    s_rtToConsoleTimersMap.emplace(rt.identity(), std::map<std::string, double>());
+    {
+        std::lock_guard<std::mutex> lock(s_timersMutex);
+        s_rtToConsoleTimersMap.emplace(rt.identity(), std::map<std::string, double>());
+    }
 
     engine::Object console(rt);
     engine::Object global = rt.global();
@@ -345,16 +352,19 @@ void Console::createConsole(engine::Runtime &rt, const int maxLogcatObjectSize,
                                      label = args[0].asString(runtime).utf8(runtime);
                                  }
 
+                                 std::unique_lock<std::mutex> lock(s_timersMutex);
                                  auto it = Console::s_rtToConsoleTimersMap.find(runtime.identity());
                                  if (it == Console::s_rtToConsoleTimersMap.end()) {
                                      return engine::Value::undefined();
                                  }
+                                 auto &timersMap = it->second;
+                                 lock.unlock();
 
                                  auto nano = std::chrono::time_point_cast<std::chrono::microseconds>(
                                          std::chrono::system_clock::now());
                                  double timeStamp = nano.time_since_epoch().count();
 
-                                 it->second.insert(std::make_pair(label, timeStamp));
+                                 timersMap.insert(std::make_pair(label, timeStamp));
                                  return engine::Value::undefined();
                              });
 
@@ -366,13 +376,16 @@ void Console::createConsole(engine::Runtime &rt, const int maxLogcatObjectSize,
                                      label = args[0].asString(runtime).utf8(runtime);
                                  }
 
+                                 std::unique_lock<std::mutex> lock(s_timersMutex);
                                  auto it = Console::s_rtToConsoleTimersMap.find(runtime.identity());
                                  if (it == Console::s_rtToConsoleTimersMap.end()) {
                                      return engine::Value::undefined();
                                  }
+                                 auto &timersMap = it->second;
+                                 lock.unlock();
 
-                                 auto itTimersMap = it->second.find(label);
-                                 if (itTimersMap == it->second.end()) {
+                                 auto itTimersMap = timersMap.find(label);
+                                 if (itTimersMap == timersMap.end()) {
                                      std::string warning = std::string(
                                              "No such label '" + label +
                                              "' for console.timeEnd()");
@@ -387,7 +400,7 @@ void Console::createConsole(engine::Runtime &rt, const int maxLogcatObjectSize,
                                  double endTimeStamp = nano.time_since_epoch().count();
                                  double startTimeStamp = itTimersMap->second;
 
-                                 it->second.erase(label);
+                                 timersMap.erase(label);
 
                                  double diffMicroseconds = endTimeStamp - startTimeStamp;
                                  double diffMilliseconds = diffMicroseconds / 1000.0;
@@ -405,6 +418,7 @@ void Console::createConsole(engine::Runtime &rt, const int maxLogcatObjectSize,
 }
 
 void Console::onDisposeRuntime(engine::Runtime &rt) {
+    std::lock_guard<std::mutex> lock(s_timersMutex);
     s_rtToConsoleTimersMap.erase(rt.identity());
 }
 
