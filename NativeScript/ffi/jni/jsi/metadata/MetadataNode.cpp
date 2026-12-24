@@ -94,10 +94,15 @@ void MetadataNode::Init(JsRuntime &rt) {
 }
 
 JsValue MetadataNode::CreateArrayObjectConstructor(JsRuntime &rt) {
-    auto it = s_arrayObjects.find(rt.identity());
-    if (it != s_arrayObjects.end()) {
-        if (!js_util::is_null_or_undefined(it->second)) return JsValue(rt, it->second);
+    const JsValue *cached = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
+        auto it = s_arrayObjects.find(rt.identity());
+        if (it != s_arrayObjects.end()) {
+            cached = &it->second;
+        }
     }
+    if (cached != nullptr && !js_util::is_null_or_undefined(*cached)) return JsValue(rt, *cached);
 
     auto node = GetOrCreate("java/lang/Object");
     auto objectConstructor = node->GetConstructorFunction(rt);
@@ -136,7 +141,10 @@ JsValue MetadataNode::CreateArrayObjectConstructor(JsRuntime &rt) {
     js_util::inherits(rt, arrayConstructor, objectConstructor.asObject(rt));
 
     JsValue result(rt, arrayConstructor);
-    s_arrayObjects.emplace(rt.identity(), JsValue(rt, result));
+    {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
+        s_arrayObjects.emplace(rt.identity(), JsValue(rt, result));
+    }
 
     return result;
 }
@@ -1842,7 +1850,10 @@ JsValue MetadataNode::NullValueOfCallback(JsRuntime &rt, const JsValue &thisVal,
 bool MetadataNode::IsInstanceReceiver(JsRuntime &rt, const JsValue &jsThis) {
     // Real instances are host-object proxies; the class prototype is not. A
     // non-host receiver means someone touched Class.prototype.<member>.
-    return Runtime::GetRuntime(rt)->GetObjectManager()->IsHostObject(jsThis);
+    // The proxy forwards to the instance behind it where the engine routes every
+    // access through the host object (QuickJS, JSC, Hermes).
+    auto objectManager = Runtime::GetRuntime(rt)->GetObjectManager();
+    return objectManager->IsHostObject(jsThis) || objectManager->IsRuntimeJsObject(jsThis);
 }
 
 JsValue MetadataNode::FieldAccessorGetterCallback(JsRuntime &rt, const JsValue &thisVal,
@@ -2748,6 +2759,7 @@ void MetadataNode::onDisposeRuntime(JsRuntime &rt) {
         delete it;
     }
     {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
         auto it = s_arrayObjects.find(key);
         if (it != s_arrayObjects.end()) {
             s_arrayObjects.erase(it);
@@ -2763,6 +2775,7 @@ robin_hood::unordered_map<std::string, MetadataTreeNode *> MetadataNode::s_name2
 robin_hood::unordered_map<MetadataTreeNode *, MetadataNode *> MetadataNode::s_treeNode2NodeCache;
 std::mutex MetadataNode::s_nodeCacheMutex;
 tns::ConcurrentMap<const void *, MetadataNode::MetadataNodeCache *> MetadataNode::s_metadata_node_cache;
-robin_hood::unordered_map<const void *, JsValue> MetadataNode::s_arrayObjects;
+std::unordered_map<const void *, JsValue> MetadataNode::s_arrayObjects;
+std::mutex MetadataNode::s_arrayObjectsMutex;
 
 bool MetadataNode::s_profilerEnabled = false;

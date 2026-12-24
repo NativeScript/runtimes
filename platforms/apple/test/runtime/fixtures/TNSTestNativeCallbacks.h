@@ -77,6 +77,8 @@ typedef UIView TNSPlatformView;
 // Calls block on a background thread with a temporary string and waits up to
 // timeout seconds for the call to return. Returns whether it returned in time.
 + (BOOL)callOnBackgroundThread:(void (^)(NSString*, NSInteger))block timeout:(NSTimeInterval)timeout;
++ (void)passStackBlockReturning:(NSInteger)value
+                       consumer:(void (^)(NSInteger (^block)(void)))consumer;
 
 - (void (^)())getBlock;
 - (void (^)())getBlockFromNative;
@@ -114,4 +116,9 @@ typedef UIView TNSPlatformView;
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithHiddenConformance;
 + (id<TNSProtocolOnlyBlockProtocol>)createImplementorWithDeclaredConformance;
 + (id<TNSProtocolOnlyBlockProtocol>)createPrivateImplementor;
+@end
+
+@interface TNSUnimplementedMembers : NSObject
+- (void)methodWithoutImplementation;
+- (NSRange)structMethodWithoutImplementation:(NSRange)range;
 @end

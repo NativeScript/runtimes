@@ -18,9 +18,7 @@
 #include "js_native_api.h"
 #include "js_native_api_types.h"
 #include "node_api_util.h"
-#ifndef ENABLE_JS_RUNTIME
 #include "CallbackThreading.h"
-#endif
 
 #import <Foundation/Foundation.h>
 
@@ -34,6 +32,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include <unordered_set>
 
 #ifdef EMBED_METADATA_SIZE
 const unsigned char __attribute__((section("__objc_metadata,__objc_metadata")))
@@ -48,6 +47,7 @@ namespace nativescript {
 namespace {
 std::mutex gLiveBridgeStatesMutex;
 std::unordered_map<const ObjCBridgeState*, uint64_t> gLiveBridgeStates;
+std::unordered_set<const ObjCBridgeState*> gClosingBridgeStates;
 std::atomic<uint64_t> gNextBridgeStateToken{1};
 constexpr const char* kNativePointerProperty = "__ns_native_ptr";
 
@@ -114,6 +114,10 @@ inline void deleteReferenceOnOwningThread(napi_env env, ObjCBridgeState* bridgeS
   CFRetain(runLoop);
   CFRunLoopPerformBlock(runLoop, kCFRunLoopCommonModes, ^{
     if (IsBridgeStateLive(bridgeState, bridgeStateToken)) {
+#ifdef ENABLE_JS_RUNTIME
+      // A callback on another thread can be running JS.
+      NapiScope scope(env);
+#endif
       deleteReferenceNow(env, ref, unrefFirst);
     }
     CFRelease(runLoop);
@@ -139,6 +143,15 @@ void UnregisterBridgeState(const ObjCBridgeState* bridgeState) {
 
   std::lock_guard<std::mutex> lock(gLiveBridgeStatesMutex);
   gLiveBridgeStates.erase(bridgeState);
+  gClosingBridgeStates.erase(bridgeState);
+}
+
+void markBridgeStateClosing(void* data) {
+  auto bridgeState = static_cast<const ObjCBridgeState*>(data);
+  std::lock_guard<std::mutex> lock(gLiveBridgeStatesMutex);
+  if (gLiveBridgeStates.count(bridgeState) != 0) {
+    gClosingBridgeStates.insert(bridgeState);
+  }
 }
 }  // namespace
 
@@ -150,6 +163,13 @@ bool IsBridgeStateLive(const ObjCBridgeState* bridgeState, uint64_t token) noexc
   std::lock_guard<std::mutex> lock(gLiveBridgeStatesMutex);
   auto find = gLiveBridgeStates.find(bridgeState);
   return find != gLiveBridgeStates.end() && find->second == token;
+}
+
+bool IsBridgeStateClosing(const ObjCBridgeState* bridgeState, uint64_t token) noexcept {
+  std::lock_guard<std::mutex> lock(gLiveBridgeStatesMutex);
+  auto find = gLiveBridgeStates.find(bridgeState);
+  return find == gLiveBridgeStates.end() || find->second != token ||
+         gClosingBridgeStates.count(bridgeState) != 0;
 }
 
 void DeleteReferenceOnOwningThread(napi_env env, ObjCBridgeState* bridgeState,
@@ -869,6 +889,7 @@ ObjCBridgeState::ObjCBridgeState(napi_env env, const char* metadata_path,
   this->env = env;
   napi_set_instance_data(env, this, finalize_bridge_data, nil);
   lifetimeToken = RegisterBridgeState(this);
+  napi_add_env_cleanup_hook(env, markBridgeStateClosing, this);
   trackedObjectLiveness = [[NSMutableSet alloc] init];
 
   self_dl = dlopen(nullptr, RTLD_NOW);

@@ -192,7 +192,10 @@ void Runtime::Init(JNIEnv *_env, jstring filesPath, jstring nativeLibsDir,
     auto packageNameStr = ArgConverter::jstringToString(packageName);
     auto callingDirStr = ArgConverter::jstringToString(callingDir);
 
-    Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    // Written by the first runtime only: later ones read it from other threads.
+    if (Constants::APP_ROOT_FOLDER_PATH.empty()) {
+        Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    }
 
     DEBUG_WRITE("Initializing NativeScript JSI Runtime");
 
@@ -241,7 +244,10 @@ void Runtime::Attach(::facebook::jsi::Runtime &hostRuntime, const std::string &f
     LogEnabled = verboseLoggingEnabled;
 
     // Only the metadata reader and the (unused here) module loader read this.
-    Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    // Written by the first runtime only: later ones read it from other threads.
+    if (Constants::APP_ROOT_FOLDER_PATH.empty()) {
+        Constants::APP_ROOT_FOLDER_PATH = filesRoot + "/app/";
+    }
 
     DEBUG_WRITE("Attaching NativeScript to a host-provided JSI runtime");
 

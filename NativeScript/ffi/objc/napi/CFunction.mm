@@ -123,6 +123,48 @@ class CFunctionInvocationFrame final {
   std::vector<void*> argumentStorage_;
 };
 
+// Callbacks for a C function known to stop using them, freed once it does.
+class DetachedFunctionPointers final {
+ public:
+  DetachedFunctionPointers() = default;
+  ~DetachedFunctionPointers() {
+    for (Closure* closure : closures_) {
+      closure->release();
+    }
+  }
+
+  DetachedFunctionPointers(const DetachedFunctionPointers&) = delete;
+  DetachedFunctionPointers& operator=(const DetachedFunctionPointers&) = delete;
+
+  // Returns null when a callback is rejected, with the error pending.
+  const napi_value* replaceArguments(napi_env env, CFunction* function, const napi_value* args) {
+    args_.assign(args, args + function->cif->argc);
+    for (size_t i = 0; i < args_.size(); i++) {
+      Closure* closure =
+          createDetachedFunctionPointer(env, function->cif->argTypes[i].get(), args_[i]);
+      if (closure == nullptr) {
+        continue;
+      }
+      bool rejected = false;
+      napi_is_exception_pending(env, &rejected);
+      if (function->functionPointerUse == FunctionPointerUse::Once && !rejected) {
+        closure->releaseAfterCall = true;
+      } else {
+        closures_.push_back(closure);
+      }
+      if (rejected) {
+        return nullptr;
+      }
+      napi_create_bigint_uint64(env, reinterpret_cast<uintptr_t>(closure->fnptr), &args_[i]);
+    }
+    return args_.data();
+  }
+
+ private:
+  std::vector<napi_value> args_;
+  std::vector<Closure*> closures_;
+};
+
 inline bool unwrapCompatNativeHandleForCFunction(napi_env env, napi_value value, void** out) {
   return unwrapKnownNativeHandle(env, value, out);
 }
@@ -293,6 +335,7 @@ CFunction* ObjCBridgeState::getCFunction(napi_env env, MDSectionOffset offset) {
   const char* name = metadata->getString(offset);
   auto cFunction = new CFunction(dlsym(self_dl, name));
   cFunction->bridgeState = this;
+  cFunction->functionPointerUse = functionPointerUse(name);
   cFunction->cif = getCFunctionCif(env, sigOffset);
   cFunction->dispatchFlags = (functionFlags & mdFunctionReturnOwned) != 0 ? 1 : 0;
   cFunctionCache[offset] = cFunction;
@@ -359,6 +402,14 @@ napi_value CFunction::jsCallDirect(napi_env env, MDSectionOffset offset,
         memcpy(paddedArgs.data(), callArgs, copyArgc * sizeof(napi_value));
       }
       invocationArgs = paddedArgs.data();
+    }
+  }
+
+  DetachedFunctionPointers functionPointers;
+  if (func->functionPointerUse != FunctionPointerUse::Unknown) {
+    invocationArgs = functionPointers.replaceArguments(env, func, invocationArgs);
+    if (invocationArgs == nullptr) {
+      return nullptr;
     }
   }
 

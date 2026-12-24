@@ -39,6 +39,9 @@ struct Block_literal_1 {
   nativescript::Closure* closure;
 };
 
+extern "C" void* _Block_copy(const void* block);
+extern "C" void _Block_release(const void* block);
+
 namespace {
 
 constexpr int kBlockNeedsFree = (1 << 24);
@@ -411,6 +414,9 @@ void finalizeFunctionPointerNow(napi_env env, void* finalize_data, void* finaliz
     delete ref->cif;
     ref->cif = nullptr;
   }
+  if (ref->ownsBlock) {
+    _Block_release(ref->function);
+  }
   delete ref;
 }
 }  // namespace
@@ -544,8 +550,14 @@ napi_value FunctionPointer::wrap(napi_env env, void* function, metagen::MDSectio
     }
   }
 
+  // A block passed in by native code is only valid for that call unless copied.
+  if (isBlock) {
+    function = _Block_copy(function);
+  }
+
   FunctionPointer* ref = new FunctionPointer();
   ref->function = function;
+  ref->ownsBlock = isBlock;
   ref->offset = offset;
 
   ObjCBridgeState* bridgeState = ObjCBridgeState::InstanceData(env);
@@ -601,8 +613,14 @@ napi_value FunctionPointer::wrapWithEncoding(napi_env env, void* function, const
     }
   }
 
+  // A block passed in by native code is only valid for that call unless copied.
+  if (isBlock) {
+    function = _Block_copy(function);
+  }
+
   FunctionPointer* ref = new FunctionPointer();
   ref->function = function;
+  ref->ownsBlock = isBlock;
   ref->offset = 0;
   ref->ownsCif = true;
   ref->cif = new Cif(env, encoding, isBlock ? 1 : 0);

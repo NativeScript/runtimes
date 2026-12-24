@@ -358,6 +358,13 @@
   return block();
 }
 
++ (void)passStackBlockReturning:(NSInteger)value
+                       consumer:(void (^)(NSInteger (^block)(void)))consumer {
+  consumer(^{
+    return value;
+  });
+}
+
 + (NSString*)callOnThread:(NSString* (^)())block {
   NSString* __block result = nil;
 
@@ -454,3 +461,9 @@
 }
 
 @end
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wincomplete-implementation"
+@implementation TNSUnimplementedMembers
+@end
+#pragma clang diagnostic pop

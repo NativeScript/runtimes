@@ -62,9 +62,16 @@ void MetadataNode::Init(napi_env env) {
 }
 
 napi_value MetadataNode::CreateArrayObjectConstructor(napi_env env) {
-    auto it = s_arrayObjects.find(env);
-    if (it != s_arrayObjects.end()) {
-        auto value = napi_util::get_ref_value(env, it->second);
+    napi_ref cached = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
+        auto it = s_arrayObjects.find(env);
+        if (it != s_arrayObjects.end()) {
+            cached = it->second;
+        }
+    }
+    if (cached != nullptr) {
+        auto value = napi_util::get_ref_value(env, cached);
         if (!napi_util::is_null_or_undefined(env, value)) return value;
     }
 
@@ -110,7 +117,11 @@ napi_value MetadataNode::CreateArrayObjectConstructor(napi_env env) {
 
     napi_util::napi_inherits(env, arrayConstructor, objectConstructor);
 
-    s_arrayObjects.emplace(env, napi_util::make_ref(env, arrayConstructor));
+    auto ref = napi_util::make_ref(env, arrayConstructor);
+    {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
+        s_arrayObjects.emplace(env, ref);
+    }
 
     return arrayConstructor;
 }
@@ -2145,7 +2156,10 @@ bool MetadataNode::IsInstanceReceiver(napi_env env, napi_value jsThis, napi_ref 
     napi_status status;
     bool isHostObject = false;
     NAPI_GUARD(napi_is_host_object(env, jsThis, &isHostObject)) {}
-    return isHostObject;
+    // The proxy forwards to the instance behind it where the engine routes every
+    // access through the host object (QuickJS, JSC, Hermes).
+    return isHostObject ||
+           Runtime::GetRuntime(env)->GetObjectManager()->IsRuntimeJsObject(jsThis);
 #else
     // Fallback: identity-compare the receiver against the cached prototype.
     if (prototypeRef == nullptr) return true;
@@ -3278,6 +3292,7 @@ void MetadataNode::onDisposeEnv(napi_env env) {
         delete it;
     }
     {
+        std::lock_guard<std::mutex> lock(s_arrayObjectsMutex);
         auto it = s_arrayObjects.find(env);
         if (it != s_arrayObjects.end()) {
             if (it->second != nullptr) {
@@ -3296,6 +3311,7 @@ robin_hood::unordered_map<std::string, MetadataTreeNode *> MetadataNode::s_name2
 robin_hood::unordered_map<MetadataTreeNode *, MetadataNode *> MetadataNode::s_treeNode2NodeCache;
 std::mutex MetadataNode::s_nodeCacheMutex;
 tns::ConcurrentMap<napi_env, MetadataNode::MetadataNodeCache *> MetadataNode::s_metadata_node_cache;
-robin_hood::unordered_map<napi_env, napi_ref> MetadataNode::s_arrayObjects;
+std::unordered_map<napi_env, napi_ref> MetadataNode::s_arrayObjects;
+std::mutex MetadataNode::s_arrayObjectsMutex;
 
 bool MetadataNode::s_profilerEnabled = false;

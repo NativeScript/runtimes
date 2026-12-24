@@ -372,6 +372,16 @@ void invokeJSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data)
   NativeCallbackScope scope(env);
 #endif
 
+  struct SingleCallGuard {
+    Closure* closure;
+    ~SingleCallGuard() {
+      if (closure->releaseAfterCall) {
+        closure->releaseFunction();
+        closure->release();
+      }
+    }
+  } singleCallGuard{closure};
+
   napi_value func = get_ref_value(env, closure->func);
 
   napi_valuetype funcType = napi_undefined;
@@ -649,7 +659,12 @@ void JSMethodCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
 }
 
 void JSFunctionCallback(ffi_cif* cif, void* ret, void* args[], void* data) {
-  dispatchClosureCall(invokeJSFunctionCallback, cif, ret, args, (Closure*)data, false);
+  Closure* closure = (Closure*)data;
+  if (IsBridgeStateClosing(closure->bridgeState, closure->bridgeStateToken)) {
+    zeroReturnValue(cif, ret);
+    return;
+  }
+  dispatchClosureCall(invokeJSFunctionCallback, cif, ret, args, closure, false);
 }
 
 struct JSBlockCallContext {
@@ -736,6 +751,7 @@ Closure::Closure(napi_env env, std::string encoding, bool isBlock, bool isMethod
   ffi_prep_closure_loc(
       closure, &cif, isBlock ? JSBlockCallback : (isMethod ? JSMethodCallback : JSFunctionCallback),
       this, fnptr);
+  isFunctionPointer = !isBlock && !isMethod;
 }
 
 Closure::Closure(napi_env env, MDMetadataReader* reader, MDSectionOffset offset, bool isBlock,
@@ -798,9 +814,10 @@ Closure::Closure(napi_env env, MDMetadataReader* reader, MDSectionOffset offset,
   ffi_prep_closure_loc(
       closure, &cif, isBlock ? JSBlockCallback : (isMethod ? JSMethodCallback : JSFunctionCallback),
       this, fnptr);
+  isFunctionPointer = !isBlock && !isMethod;
 }
 
-Closure::~Closure() {
+void Closure::releaseFunction() {
   if (func != nullptr) {
     if (env != nullptr &&
         (bridgeState == nullptr || IsBridgeStateLive(bridgeState, bridgeStateToken))) {
@@ -812,6 +829,10 @@ Closure::~Closure() {
     }
     func = nullptr;
   }
+}
+
+Closure::~Closure() {
+  releaseFunction();
   bridgeState = nullptr;
   bridgeStateToken = 0;
   if (atypes != nullptr) {
@@ -848,6 +869,12 @@ void Closure::retain() { retainCount.fetch_add(1, std::memory_order_relaxed); }
 void Closure::release() {
   int previous = retainCount.fetch_sub(1, std::memory_order_acq_rel);
   if (previous == 1) {
+    // Native code can keep a C function pointer past its env and has no way to
+    // retain it, so it stays callable and returns zero.
+    if (isFunctionPointer && IsBridgeStateClosing(bridgeState, bridgeStateToken)) {
+      releaseFunction();
+      return;
+    }
     deleteClosureOnOwningThread(this);
   }
 }

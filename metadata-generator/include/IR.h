@@ -284,7 +284,6 @@ class ClassDecl {
   std::vector<MemberDecl> members;
 
   ClassDecl* superClassRef = nullptr;
-  std::vector<ClassDecl*> derivedClassRefs;
   std::vector<ProtocolDecl*> protocolRefs;
   std::unordered_set<std::string> implementedProtocolNames;
 

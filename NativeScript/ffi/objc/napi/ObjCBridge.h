@@ -56,6 +56,9 @@ struct RecentObjectWrapperRef {
 void finalize_objc_object(napi_env /*env*/, void* data, void* hint);
 bool IsBridgeStateLive(const ObjCBridgeState* bridgeState,
                        uint64_t token) noexcept;
+// True from the start of env teardown, before any finalizer runs.
+bool IsBridgeStateClosing(const ObjCBridgeState* bridgeState,
+                          uint64_t token) noexcept;
 void DeleteReferenceOnOwningThread(napi_env env, ObjCBridgeState* bridgeState,
                                    uint64_t bridgeStateToken, napi_ref ref);
 void ReleaseAndDeleteReferenceOnOwningThread(napi_env env, ObjCBridgeState* bridgeState,

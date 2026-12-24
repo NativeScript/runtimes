@@ -969,11 +969,20 @@ void convertEngineArgument(Runtime& runtime, const std::shared_ptr<NativeApiBrid
           auto callback =
               callbackEncoding.empty()
                   ? createEngineCallback(runtime, bridge, type, object.asFunction(runtime),
-                                         type.kind == metagen::mdTypeBlock, threadPolicy)
+                                         type.kind == metagen::mdTypeBlock, threadPolicy,
+                                         frame.functionPointerUse)
                   : createEngineCallback(
                         runtime, bridge, callbackEncoding, object.asFunction(runtime),
                         type.kind == metagen::mdTypeBlock, threadPolicy, roundTripValidationKey);
           void* pointer = callback->functionPointer();
+          if (type.kind == metagen::mdTypeFunctionPointer && callbackEncoding.empty() &&
+              frame.functionPointerUse != FunctionPointerUse::Unknown) {
+            if (frame.functionPointerUse == FunctionPointerUse::DuringCall) {
+              frame.addLifetime(callback);
+            }
+            *static_cast<void**>(target) = pointer;
+            break;
+          }
           if (type.kind == metagen::mdTypeBlock) {
             frame.addObject(static_cast<id>(pointer));
             frame.addLifetime(callback);
@@ -1472,11 +1481,6 @@ NativeApiHostSetResult NativeApiStructObjectHostObject::set(Runtime& runtime,
 std::vector<PropNameID> NativeApiStructObjectHostObject::getPropertyNames(Runtime& runtime) {
   bridge_->requireOwnerRuntime(runtime);
   std::vector<PropNameID> names;
-  addPropertyName(runtime, names, "kind");
-  addPropertyName(runtime, names, "name");
-  addPropertyName(runtime, names, "sizeof");
-  addPropertyName(runtime, names, "address");
-  addPropertyName(runtime, names, "toString");
   if (info_ != nullptr) {
     for (const auto& field : info_->fields) {
       addPropertyName(runtime, names, field.name.c_str());

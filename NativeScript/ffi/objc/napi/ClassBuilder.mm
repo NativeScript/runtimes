@@ -1,4 +1,5 @@
 #include "ClassBuilder.h"
+#include "CallbackThreading.h"
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <mutex>
@@ -37,26 +38,87 @@ void unregisterClassBuilderEnv(Class nativeClass) {
   gClassBuilderEnvs.erase(nativeClass);
 }
 
+napi_env findClassBuilderEnv(Class cls) {
+  std::lock_guard<std::mutex> lock(gClassBuilderEnvMutex);
+  while (cls != Nil) {
+    auto find = gClassBuilderEnvs.find(cls);
+    if (find != gClassBuilderEnvs.end()) {
+      return find->second;
+    }
+    cls = class_getSuperclass(cls);
+  }
+
+  return nullptr;
+}
+
+id allocBuildingClass(Class self, SEL cmd, NSZone* zone);
+
+// Builds the class and its JS superclasses, base first, then restores the
+// inherited +allocWithZone: so later allocations pay nothing.
+void buildPendingClass(napi_env env, Class cls) {
+  if (cls == Nil) {
+    return;
+  }
+
+  buildPendingClass(env, class_getSuperclass(cls));
+
+  auto bridgeState = ObjCBridgeState::InstanceData(env);
+  auto find = bridgeState->classesByPointer.find(cls);
+  if (find == bridgeState->classesByPointer.end() ||
+      !class_conformsToProtocol(cls, @protocol(ObjCBridgeClassBuilderProtocol))) {
+    return;
+  }
+
+  ((ClassBuilder*)find->second)->build();
+
+  Method method = class_getClassMethod(cls, @selector(allocWithZone:));
+  if (method_getImplementation(method) == (IMP)allocBuildingClass) {
+    method_setImplementation(
+        method, class_getMethodImplementation(object_getClass(class_getSuperclass(cls)),
+                                              @selector(allocWithZone:)));
+  }
+}
+
+#ifndef ENABLE_JS_RUNTIME
+struct PendingBuild {
+  napi_env env;
+  Class cls;
+};
+
+void runPendingBuild(void* data) {
+  auto pending = static_cast<PendingBuild*>(data);
+  buildPendingClass(pending->env, pending->cls);
+}
+#endif
+
+// Native code can allocate a registered class before JS has triggered its build.
+id allocBuildingClass(Class self, SEL cmd, NSZone* zone) {
+  napi_env env = findClassBuilderEnv(self);
+  if (env != nullptr &&
+      ObjCBridgeState::InstanceData(env)->jsThreadId == std::this_thread::get_id()) {
+#ifdef ENABLE_JS_RUNTIME
+    NativeCallbackScope scope(env);
+    buildPendingClass(env, self);
+#else
+    PendingBuild pending{env, self};
+    NativeCallbackScope::run(env, runPendingBuild, &pending);
+#endif
+  }
+
+  Class base = self;
+  while (class_getMethodImplementation(object_getClass(base), cmd) == (IMP)allocBuildingClass) {
+    base = class_getSuperclass(base);
+  }
+  auto inherited = (id (*)(Class, SEL, NSZone*))class_getMethodImplementation(object_getClass(base), cmd);
+  return inherited(self, cmd, zone);
+}
+
 napi_env resolveClassBuilderEnv(id self) {
   if (self == nil) {
     return nullptr;
   }
 
-  Class currentClass = object_getClass(self);
-  if (currentClass == Nil) {
-    return nullptr;
-  }
-
-  std::lock_guard<std::mutex> lock(gClassBuilderEnvMutex);
-  while (currentClass != Nil) {
-    auto find = gClassBuilderEnvs.find(currentClass);
-    if (find != gClassBuilderEnvs.end()) {
-      return find->second;
-    }
-    currentClass = class_getSuperclass(currentClass);
-  }
-
-  return nullptr;
+  return findClassBuilderEnv(object_getClass(self));
 }
 
 const char* kInstallSuperAccessorSource = R"(
@@ -505,6 +567,8 @@ ClassBuilder::ClassBuilder(napi_env env, napi_value constructor, Class explicitS
   }
 
   class_addProtocol(nativeClass, @protocol(ObjCBridgeClassBuilderProtocol));
+  class_addMethod(object_getClass(nativeClass), @selector(allocWithZone:), (IMP)allocBuildingClass,
+                  "@@:^{_NSZone=}");
 
   objc_registerClassPair(nativeClass);
   registerClassBuilderEnv(nativeClass, env);
