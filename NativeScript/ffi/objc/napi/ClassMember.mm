@@ -317,8 +317,8 @@ void ObjCClassMember::addOverload(SEL selector, MDSectionOffset offset, uint8_t 
   overloads.emplace_back(selector, offset, dispatchFlags);
 }
 
-// Sending an unimplemented selector from inside ffi_call aborts the process, so
-// raise before dispatch. Forwarding receivers report a method signature.
+// An exception can't unwind through ffi_call, so raise for an unimplemented
+// selector before it. Forwarding receivers report a method signature.
 inline void requireSelector(id self, SEL selector) {
   if (![self respondsToSelector:selector] &&
       [self methodSignatureForSelector:selector] == nil) {
@@ -374,7 +374,6 @@ inline bool tryObjCNapiDispatch(napi_env env, Cif* cif, id self, bool classMetho
   }
 
   @try {
-    requireSelector(self, selector);
     NativeCallRuntimeUnlockScope unlockRuntime(env);
     bool invoked = invoker(env, cif, (void*)objc_msgSend, self, selector, argv, rvalue);
     if (!invoked) {
@@ -427,7 +426,6 @@ inline bool objcNativeCall(napi_env env, Cif* cif, id self, bool classMethod,
 
   @try {
     if (!supercall) {
-      requireSelector(self, selector);
       bool preparedInvoked = false;
       if (cif != nullptr && cif->signatureHash != 0) {
         if (descriptor != nullptr &&
@@ -457,6 +455,7 @@ inline bool objcNativeCall(napi_env env, Cif* cif, id self, bool classMethod,
       }
 
       if (!preparedInvoked) {
+        requireSelector(self, selector);
 #if defined(__x86_64__)
         if (isStret) {
           NativeCallRuntimeUnlockScope unlockRuntime(env);

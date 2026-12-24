@@ -115,4 +115,5 @@ typedef UIView TNSPlatformView;
 
 @interface TNSUnimplementedMembers : NSObject
 - (void)methodWithoutImplementation;
+- (NSRange)structMethodWithoutImplementation:(NSRange)range;
 @end
