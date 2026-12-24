@@ -321,15 +321,25 @@ Value callNativeFunctionPointer(
                                   returnStorage.data());
 }
 
+extern "C" void* _Block_copy(const void* block);
+extern "C" void _Block_release(const void* block);
+
 Value wrapNativeFunctionPointer(Runtime& runtime,
                                 const std::shared_ptr<NativeApiBridge>& bridge,
                                 const NativeApiType& type, void* pointer,
                                 bool block) {
+  // A block passed in by native code is only valid for that call unless copied.
+  std::shared_ptr<void> blockCopy;
+  if (block) {
+    blockCopy = std::shared_ptr<void>(_Block_copy(pointer), _Block_release);
+    pointer = blockCopy.get();
+  }
   const char* functionName = block ? "NativeApiBlock" : "NativeApiFunctionPointer";
   auto function = Function::createFromHostFunction(
       runtime, PropNameID::forAscii(runtime, functionName), 0,
-      [bridge, type, pointer, block](Runtime& runtime, const Value&,
-                                     const Value* args, size_t count) -> Value {
+      [bridge, type, pointer, block, blockCopy](Runtime& runtime, const Value&,
+                                                const Value* args,
+                                                size_t count) -> Value {
         return callNativeFunctionPointer(runtime, bridge, type, pointer, block,
                                          args, count);
       });

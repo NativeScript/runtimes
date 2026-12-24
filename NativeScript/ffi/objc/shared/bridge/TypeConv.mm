@@ -1481,11 +1481,6 @@ NativeApiHostSetResult NativeApiStructObjectHostObject::set(Runtime& runtime,
 std::vector<PropNameID> NativeApiStructObjectHostObject::getPropertyNames(Runtime& runtime) {
   bridge_->requireOwnerRuntime(runtime);
   std::vector<PropNameID> names;
-  addPropertyName(runtime, names, "kind");
-  addPropertyName(runtime, names, "name");
-  addPropertyName(runtime, names, "sizeof");
-  addPropertyName(runtime, names, "address");
-  addPropertyName(runtime, names, "toString");
   if (info_ != nullptr) {
     for (const auto& field : info_->fields) {
       addPropertyName(runtime, names, field.name.c_str());

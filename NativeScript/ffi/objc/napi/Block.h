@@ -16,6 +16,7 @@ class FunctionPointer {
   metagen::MDSectionOffset offset;
   Cif* cif;
   bool ownsCif = false;
+  bool ownsBlock = false;
   bool dispatchLookupCached = false;
   uint64_t dispatchLookupSignatureHash = 0;
   uint64_t dispatchId = 0;

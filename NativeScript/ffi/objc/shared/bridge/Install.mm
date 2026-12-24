@@ -872,6 +872,46 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
     }
   }
 
+  var nativeWrappers = new WeakSet();
+
+  // A `class X extends NativeClass` never calls __extends, so it is registered
+  // the first time it is used.
+  function adoptNativeSubclass(target) {
+    if (typeof target !== 'function' || nativeWrappers.has(target) ||
+        Object.prototype.hasOwnProperty.call(target, '__nativeApiTypeScriptState')) {
+      return target;
+    }
+    var parent = Object.getPrototypeOf(target);
+    if (typeof parent === 'function' && parent !== Function.prototype) {
+      adoptNativeSubclass(parent);
+      if (nativeWrappers.has(parent) ||
+          Object.prototype.hasOwnProperty.call(parent, '__nativeApiTypeScriptState')) {
+        installTypeScriptNativeClassSupport(target, parent);
+      }
+    }
+    return target;
+  }
+
+  // Class syntax, also when compiled by Babel, makes the prototype read-only
+  // and its methods non-enumerable.
+  function usesClassSyntax(constructor) {
+    var descriptor = Object.getOwnPropertyDescriptor(constructor, 'prototype');
+    return !!descriptor && descriptor.writable === false;
+  }
+
+  function enumerableMethods(prototype) {
+    var methods = {};
+    Reflect.ownKeys(prototype).forEach(function(key) {
+      if (key === 'constructor') {
+        return;
+      }
+      var descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+      descriptor.enumerable = true;
+      Object.defineProperty(methods, key, descriptor);
+    });
+    return methods;
+  }
+
 	  function wrapNativeClass(nativeClass) {
 	    if (!nativeClass || (typeof nativeClass !== 'object' && typeof nativeClass !== 'function')) {
 	      return nativeClass;
@@ -895,6 +935,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
     var constructable = function NativeScriptNativeClass() {
       var args = Array.prototype.slice.call(arguments);
       var redirectConstructor = this && this.constructor;
+      adoptNativeSubclass(redirectConstructor);
       if (redirectConstructor &&
           redirectConstructor !== constructable &&
           redirectConstructor !== wrapper &&
@@ -931,6 +972,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 		    // the receiver (core does `_super.new.call(this)`); those must
 		    // materialize and allocate the derived Objective-C class, not the base.
 		    function derivedClassWrapper(target) {
+		      adoptNativeSubclass(target);
 		      if (target && target !== constructable && target !== wrapper &&
 		          typeof target.__nativeApiEnsureClass === 'function') {
 		        var derived = target.__nativeApiEnsureClass();
@@ -1409,6 +1451,10 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 	      ? new Proxy(constructable, {
           get: function(target, property, receiver) {
             if (property === '__nativeApiClass') {
+              if (receiver !== wrapper && adoptNativeSubclass(receiver) &&
+                  Object.prototype.hasOwnProperty.call(receiver, '__nativeApiEnsureClass')) {
+                return receiver.__nativeApiClass;
+              }
               return nativeClass;
             }
             if (property === 'toString') {
@@ -1517,6 +1563,8 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 	    if (classWrappers) {
 	      classWrappers.set(nativeClass, wrapper);
 	    }
+    nativeWrappers.add(constructable);
+    nativeWrappers.add(wrapper);
     try {
       var nativeSuperclass = nativeClass.__superclass;
       if (nativeSuperclass && nativeSuperclass !== nativeClass) {
@@ -1640,8 +1688,12 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 	      }
 
 	      var nativeBase = nativeClassLikeHandle(baseWrapper);
-	      var extensionMethods =
-	        nativeExtensionMethodsWithIndexedCollectionAliases(constructor.prototype || {});
+	      var prototype = constructor.prototype || {};
+      if (usesClassSyntax(constructor)) {
+        prototype = enumerableMethods(prototype);
+      }
+      var extensionMethods =
+        nativeExtensionMethodsWithIndexedCollectionAliases(prototype);
 	      options = nativeExtensionOptionsWithIterator(options, extensionMethods);
 	      var nativeClass = api.__extendClass(nativeBase, extensionMethods, options);
 	      var wrapper = wrapNativeClass(nativeClass);
@@ -1732,7 +1784,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 	    if (!constructor || typeof constructor !== 'function' || !isNativeClassLike(base)) {
 	      return false;
 	    }
-	    if (constructor.__nativeApiTypeScriptState) {
+	    if (Object.prototype.hasOwnProperty.call(constructor, '__nativeApiTypeScriptState')) {
 	      return true;
 	    }
 
@@ -1828,6 +1880,7 @@ void InstallNativeApiGlobalSymbols(Runtime& runtime, const char* globalName) {
 	    };
 
 	    globalThis.NativeClass = function NativeClass(constructor) {
+	      adoptNativeSubclass(constructor);
 	      if (constructor && typeof constructor.__nativeApiEnsureClass === 'function') {
 	        constructor.__nativeApiEnsureClass();
 	      }
