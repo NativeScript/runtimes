@@ -1273,4 +1273,11 @@ describe(module.id, function () {
         controller.objectClass = TNSClassSyntaxObject;
         expect(controller.newObject().respondsToSelector("classSyntaxMethod")).toBe(true);
     });
+
+    it("overrides a property getter with a method of the same name", function () {
+        var TNSDescribed = NSObject.extend({ description() { return "derived"; } });
+        var holder = NSMutableArray.new();
+        holder.addObject(TNSDescribed.new());
+        expect(holder.description).toContain("derived");
+    });
 });

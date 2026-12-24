@@ -23,6 +23,7 @@
 
 ### Apple
 
+- A method named after an Objective-C property overrides its getter on the engine bridges, as it does on Node-API.
 - A subclass declared with `class` syntax on the engine bridges registers its own Objective-C class instead of silently behaving as its parent.
 - Node-API: class-cluster return values such as `NSURLSessionWebSocketTask` keep the declared class's members.
 - Node-API: spread, `Object.assign` and `Object.keys` now copy a struct's fields.
