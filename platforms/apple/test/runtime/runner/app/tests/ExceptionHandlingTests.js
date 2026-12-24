@@ -1,4 +1,10 @@
 describe("Exception Handling Tests", function () {
+    it("throws an Objective-C exception raised by a method that takes a struct", function () {
+        var range = { location: 50, length: 1 };
+        expect(function () { NSString.stringWithString("abc").substringWithRange(range); }).toThrow();
+        expect(function () { NSArray.arrayWithObject("abc").subarrayWithRange(range); }).toThrow();
+    });
+
     it("should provide detailed stack trace for undefined global property access without crashing in debug mode", function (done) {
         // This test simulates the exact scenario mentioned in the issue:
         // global.CanvasModule.__addFontFamily('poppins', [font]);
